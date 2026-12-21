@@ -2,7 +2,7 @@
 (function () {
   "use strict";
   const R = window.Relay, { db, cache } = R;
-  const VERSION = "2.0.0";
+  const VERSION = "2.0.1";
   const UNDO = 5000;
   const TEXT_PEEK = 64 * 1024, NOTE_MAX = 200 * 1024;
   const MAX_PIXELS = 16e6;
@@ -1773,7 +1773,7 @@
     location.replace(location.pathname);
   }
   const tokenLink = (owner) => "https://github.com/settings/personal-access-tokens/new?name=relay&description=" + encodeURIComponent("中转站：只读写 relay-data 这一个仓库") +
-    "&expires_in=366&contents=write" + (owner ? "&target_name=" + encodeURIComponent(owner) : "");
+    "&expires_in=365&contents=write" + (owner ? "&target_name=" + encodeURIComponent(owner) : "");
   async function changeToken() {
     window.open(tokenLink(client.cfg.owner), "_blank", "noopener");
     const t = await ask({ title: "换令牌", text: "刚打开的 GitHub 页面里，Repository access 选 Only select repositories → " + client.cfg.repo + "，点 Generate token，把 github_pat_ 开头的那串粘到这里。其他设备可以再扫一次二维码。", input: "password", hint: "github_pat_…", ok: "换上" });
