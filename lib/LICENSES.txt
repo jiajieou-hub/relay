@@ -1,0 +1,11 @@
+这个文件夹里是别人写的开源工具，原样附上，只在用到时才加载。
+
+pdf.js, pdf.worker.js, cmaps.bin   PDF.js 4.10.38 (legacy build), Mozilla Foundation, Apache License 2.0
+                                   https://github.com/mozilla/pdf.js
+                                   cmaps.bin 是 PDF.js 自带的中日韩字符对照表合成的一个文件 (Adobe, BSD)
+jszip.js                           JSZip 3.10.1, Stuart Knightley 等, MIT License
+                                   https://github.com/Stuk/jszip
+jsqr.js                            jsQR 1.4.0, Cosmo Wolfe, Apache License 2.0
+                                   https://github.com/cozmo/jsQR
+qrcode.js                          qrcode-generator 1.4.4, Kazuhiko Arase, MIT License
+                                   https://github.com/kazuhikoarase/qrcode-generator
