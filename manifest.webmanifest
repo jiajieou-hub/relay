@@ -1,0 +1,45 @@
+{
+  "name": "中转站",
+  "short_name": "中转站",
+  "description": "在手机、平板、电脑之间互传文件和文字",
+  "lang": "zh-CN",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#FCFCFA",
+  "theme_color": "#FCFCFA",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icon-mask.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "launch_handler": { "client_mode": "focus-existing" },
+  "share_target": {
+    "action": "./share",
+    "method": "POST",
+    "enctype": "multipart/form-data",
+    "params": {
+      "title": "title",
+      "text": "text",
+      "url": "url",
+      "files": [{
+        "name": "files",
+        "accept": ["image/*", "video/*", "audio/*", "text/*", "application/*", "*/*", ".pdf", ".docx", ".pptx", ".xlsx", ".zip", ".txt", ".md", ".csv", ".json"]
+      }]
+    }
+  },
+  "file_handlers": [{
+    "action": "./",
+    "accept": {
+      "image/*": [".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".bmp"],
+      "video/*": [".mp4", ".webm", ".mov"],
+      "audio/*": [".mp3", ".wav", ".m4a", ".flac"],
+      "application/pdf": [".pdf"],
+      "text/plain": [".txt", ".md", ".csv", ".tex", ".py", ".m", ".cpp"],
+      "application/zip": [".zip"],
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document": [".docx"],
+      "application/vnd.openxmlformats-officedocument.presentationml.presentation": [".pptx"],
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": [".xlsx"]
+    }
+  }]
+}

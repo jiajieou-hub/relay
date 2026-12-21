@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' https://api.github.com; worker-src 'self' blob:; manifest-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#FCFCFA" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#131312" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="中转站">
+<title>中转站</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+
+<svg width="0" height="0" aria-hidden="true" class="defs">
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></symbol>
+  <symbol id="i-share" viewBox="0 0 24 24"><path d="M12 15V4M8 8l4-4 4 4M5 13v6a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-6"/></symbol>
+  <symbol id="i-pin" viewBox="0 0 24 24"><path d="M9 4h6l-1 6 3 3H7l3-3zM12 13v7"/></symbol>
+  <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20l1-4L16 5l3 3L8 19zM14 7l3 3"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01"/></symbol>
+  <symbol id="i-open" viewBox="0 0 24 24"><path d="M4 9V5a1 1 0 0 1 1-1h4M15 4h4a1 1 0 0 1 1 1v4M20 15v4a1 1 0 0 1-1 1h-4M9 20H5a1 1 0 0 1-1-1v-4"/></symbol>
+  <symbol id="i-pick" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="17" height="17" rx="3"/><path d="M8 12.5l3 3 5-6"/></symbol>
+  <symbol id="i-find" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></symbol>
+  <symbol id="i-set" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></symbol>
+  <symbol id="i-img" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.8"/><path d="M21 16l-5-5-9 9"/></symbol>
+  <symbol id="i-imgs" viewBox="0 0 24 24"><rect x="3" y="3" width="13" height="13" rx="2"/><path d="M8 21h11a2 2 0 0 0 2-2V8M6 13l3-3 4 4"/></symbol>
+  <symbol id="i-clip" viewBox="0 0 24 24"><path d="M20.5 11.5l-8.2 8.2a5 5 0 0 1-7.1-7.1l8.6-8.6a3.3 3.3 0 0 1 4.7 4.7l-8.6 8.6a1.7 1.7 0 0 1-2.4-2.4l7.9-7.9"/></symbol>
+  <symbol id="i-paste" viewBox="0 0 24 24"><rect x="8" y="3" width="8" height="4" rx="1"/><path d="M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+  <symbol id="i-left" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+  <symbol id="i-right" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></symbol>
+  <symbol id="i-again" viewBox="0 0 24 24"><path d="M19 12a7 7 0 1 1-2-5M19 4v4h-4"/></symbol>
+  <symbol id="i-qr" viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6"/><rect x="14" y="4" width="6" height="6"/><rect x="4" y="14" width="6" height="6"/><path d="M14 14h2v2M20 14v6h-6v-2"/></symbol>
+</svg>
+
+<!-- ============ first visit on a device -->
+<section class="setup" id="setup" hidden>
+  <h1>中转站</h1>
+  <p class="lead">在手机、平板、电脑之间互传文件和文字。东西只存在你自己的 GitHub 私有仓库里。</p>
+
+  <div class="have">
+    <p>已经在别的设备上连好了？在那台设备上打开 设置 → 添加设备，扫那个二维码就行。</p>
+    <button class="btn" id="scanBtn" type="button"><svg class="i"><use href="#i-qr"/></svg>扫码连接</button>
+  </div>
+
+  <form id="setupForm" autocomplete="off">
+    <h2>第一次用</h2>
+    <ol class="steps">
+      <li>
+        <b>建一个私有仓库</b>
+        <p>名字和“私有”都填好了，打开后直接点最下面的 Create repository。</p>
+        <a class="btn" id="linkRepo" target="_blank" rel="noopener noreferrer">去 GitHub 建仓库</a>
+      </li>
+      <li>
+        <b>生成令牌</b>
+        <p>名称、有效期、权限都填好了。你只要在 Repository access 里选 Only select repositories，再选刚建的 <span class="repoName">relay-data</span>，然后点 Generate token，复制 github_pat_ 开头的那一长串。</p>
+        <a class="btn" id="linkToken" target="_blank" rel="noopener noreferrer">去 GitHub 生成令牌</a>
+      </li>
+      <li>
+        <b>填回这里</b>
+        <div class="fields">
+          <label>GitHub 用户名<input id="fOwner" autocapitalize="off" autocorrect="off" spellcheck="false" required></label>
+          <label>仓库<input id="fRepo" value="relay-data" autocapitalize="off" autocorrect="off" spellcheck="false" required></label>
+          <label class="wide">令牌<input id="fToken" type="password" autocapitalize="off" spellcheck="false" placeholder="github_pat_…" required></label>
+          <label class="wide">这台设备叫<input id="fDev" maxlength="12" placeholder="手机"></label>
+        </div>
+        <p class="help">令牌只存在这台设备的浏览器里，只会发给 GitHub。</p>
+      </li>
+    </ol>
+    <button class="send wide" id="fGo" type="submit">连接</button>
+    <p class="msg" id="fMsg" role="status" aria-live="polite"></p>
+  </form>
+</section>
+
+<!-- ============ the app -->
+<div class="app" id="app" hidden>
+  <header class="top">
+    <div class="wrap">
+      <div class="topline">
+        <div class="title"><h1>中转站</h1><span class="meta" id="meta"></span></div>
+        <div class="topact">
+          <button class="btn quiet" id="findBtn" type="button" aria-label="搜索" title="搜索（按 /）"><svg class="i"><use href="#i-find"/></svg><span class="lbl">搜索</span></button>
+          <button class="btn quiet" id="selectBtn" type="button" aria-label="选择" title="选择"><svg class="i"><use href="#i-pick"/></svg><span class="lbl">选择</span></button>
+          <button class="btn quiet" id="setBtn" type="button" aria-label="设置" title="设置"><svg class="i"><use href="#i-set"/></svg><span class="lbl">设置</span></button>
+        </div>
+      </div>
+      <div class="composer">
+        <textarea id="input" rows="1" aria-label="输入或粘贴文字" placeholder="输入或粘贴文字、图片、文件"></textarea>
+        <div class="cbar">
+          <button class="tool" id="pickImg" type="button" aria-label="图片"><svg class="i"><use href="#i-img"/></svg><span class="lbl">图片</span></button>
+          <button class="tool" id="pickFile" type="button" aria-label="文件"><svg class="i"><use href="#i-clip"/></svg><span class="lbl">文件</span></button>
+          <button class="tool" id="pasteBtn" type="button" aria-label="粘贴"><svg class="i"><use href="#i-paste"/></svg><span class="lbl">粘贴</span></button>
+          <button class="send" id="send" type="button" disabled title="Ctrl/⌘ + Enter"><svg class="i"><use href="#i-up"/></svg>发送</button>
+        </div>
+      </div>
+      <input type="file" id="fileImg" accept="image/*,video/*" multiple hidden>
+      <input type="file" id="fileAny" multiple hidden>
+    </div>
+  </header>
+  <main>
+    <div class="wrap">
+      <div class="banner" id="banner" role="status" hidden><span id="bannerText"></span><button class="link" id="bannerBtn" type="button"></button></div>
+      <div class="bar" id="bar" hidden>
+        <div class="chips" id="chips" role="group" aria-label="筛选"></div>
+        <button class="btn quiet small" id="copyAll" type="button" title="把所有图片一起复制"><svg class="i"><use href="#i-imgs"/></svg>复制全部图片</button>
+      </div>
+      <div class="finder" id="finder" hidden>
+        <svg class="i"><use href="#i-find"/></svg>
+        <input id="find" type="search" enterkeyhint="search" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="搜索" placeholder="搜文件名和文字内容">
+        <button class="act" id="findClose" type="button" aria-label="关闭搜索"><svg class="i"><use href="#i-x"/></svg></button>
+      </div>
+      <ul class="list" id="list"></ul>
+      <p class="empty" id="empty" hidden></p>
+    </div>
+  </main>
+</div>
+
+<div class="selbar" id="selbar" hidden>
+  <div class="wrap selin">
+    <div class="selinfo"><div><span id="selCount"></span><span id="selSize"></span></div><button class="link" id="selAll" type="button">全选</button></div>
+    <div class="selacts">
+      <button class="act" id="selCopy" type="button" aria-label="复制"><svg class="i"><use href="#i-copy"/></svg><span class="lbl">复制</span></button>
+      <button class="act" id="selDown" type="button" aria-label="下载"><svg class="i"><use href="#i-down"/></svg><span class="lbl">下载</span></button>
+      <button class="act" id="selPin" type="button" aria-label="置顶"><svg class="i"><use href="#i-pin"/></svg><span class="lbl">置顶</span></button>
+      <button class="act del" id="selDel" type="button" aria-label="删除"><svg class="i"><use href="#i-trash"/></svg><span class="lbl">删除</span></button>
+      <button class="btn" id="selDone" type="button">完成</button>
+    </div>
+  </div>
+</div>
+
+<div class="viewer" id="viewer" role="dialog" aria-modal="true" aria-labelledby="vName" hidden>
+  <div class="vhead">
+    <button class="act" id="vClose" type="button" aria-label="关闭"><svg class="i"><use href="#i-left"/></svg></button>
+    <div class="vtitle"><div class="name" id="vName"></div><div class="sub" id="vSub"></div></div>
+  </div>
+  <div class="vbar" id="vBar">
+    <button class="act" id="vPrev" type="button" aria-label="上一个"><svg class="i"><use href="#i-left"/></svg></button>
+    <button class="act" id="vNext" type="button" aria-label="下一个"><svg class="i"><use href="#i-right"/></svg></button>
+    <button class="act" id="vCopy" type="button" aria-label="复制"><svg class="i"><use href="#i-copy"/></svg><span class="lbl">复制</span></button>
+    <button class="act" id="vSave" type="button" aria-label="下载"><svg class="i"><use href="#i-down"/></svg><span class="lbl">下载</span></button>
+    <button class="act" id="vShare" type="button" aria-label="分享"><svg class="i"><use href="#i-share"/></svg><span class="lbl">分享</span></button>
+    <button class="act del" id="vDel" type="button" aria-label="删除"><svg class="i"><use href="#i-trash"/></svg><span class="lbl">删除</span></button>
+    <button class="act" id="vMore" type="button" aria-label="更多"><svg class="i"><use href="#i-more"/></svg></button>
+  </div>
+  <div class="vbody" id="vBody"></div>
+</div>
+
+<div class="sheet" id="sheet" hidden><div class="panel" id="panel" role="dialog" aria-modal="true" tabindex="-1"></div></div>
+<div class="menuwrap" id="menuwrap" hidden><div class="menu" id="menu" role="menu"></div></div>
+<div class="toast" id="toast" role="status" aria-live="polite" hidden><span id="toastText"></span><button id="toastBtn" type="button" hidden></button></div>
+<div class="veil" id="veil" hidden>松手就上传</div>
+
+<noscript>这个页面需要打开 JavaScript。</noscript>
+<script src="core.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
