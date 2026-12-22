@@ -2,7 +2,7 @@
 (function () {
   "use strict";
   const R = window.Relay, { db, cache } = R;
-  const VERSION = "2.0.1";
+  const VERSION = "2.1.0";
   const UNDO = 5000;
   const TEXT_PEEK = 64 * 1024, NOTE_MAX = 200 * 1024;
   const MAX_PIXELS = 16e6;
@@ -18,7 +18,9 @@
   const canShareFiles = (() => {
     try { return !!(navigator.canShare && navigator.canShare({ files: [new File(["a"], "a.txt", { type: "text/plain" })] })); } catch (e) { return false; }
   })();
-  const narrow = () => window.innerWidth < 640;
+  // three shapes: phone (or a small floating window), one column, and list + preview side by side
+  const slimMQ = matchMedia("(max-width: 639px)"), wideMQ = matchMedia("(min-width: 1000px)");
+  const narrow = () => slimMQ.matches;
 
   function h(tag, props, ...kids) {
     const el = document.createElement(tag);
@@ -63,6 +65,7 @@
   }
   const clock = (t) => { const d = new Date(t); return pad(d.getHours()) + ":" + pad(d.getMinutes()); };
   const nowTag = () => { const d = new Date(); return (d.getMonth() + 1) + "-" + d.getDate() + " " + pad(d.getHours()) + pad(d.getMinutes()) + pad(d.getSeconds()); };
+  const who = (dev) => (/[\w)]$/.test(dev) ? dev + " " : dev);      // a space between "Mate 80" and Chinese
   const short = (s, n) => { s = s.replace(/\s+/g, " ").trim(); return s.length > n ? s.slice(0, n) + "…" : s; };
 
   function guessDevice() {
@@ -106,7 +109,11 @@
   const layers = [];
   let leaving = null;                        // a "go back" on its way
   if (history.state && history.state.d) history.replaceState(null, "");
-  function openLayer(close) { layers.push(close); history.pushState({ d: layers.length }, ""); }
+  function openLayer(close) { layers.push(close); history.pushState({ d: layers.length }, ""); return close; }
+  function closeTo(layer) {                  // this one, and whatever is open above it
+    const i = layers.indexOf(layer);
+    return i < 0 ? Promise.resolve() : closeLayer(layers.length - i);
+  }
   function dropTo(d) {
     while (layers.length > d) layers.pop()();
     const l = leaving;
@@ -125,7 +132,7 @@
     return p;
   }
   window.addEventListener("popstate", (e) => dropTo((e.state && e.state.d) || 0));
-  function lockScroll() { document.body.classList.toggle("locked", !$("viewer").hidden || !$("sheet").hidden || !$("menuwrap").hidden); }
+  function lockScroll() { document.body.classList.toggle("locked", (!$("viewer").hidden && !docked()) || !$("sheet").hidden || !$("menuwrap").hidden); }
 
   // ================================================================ toast, banner
   const toastEl = $("toast"), toastText = $("toastText"), toastBtn = $("toastBtn");
@@ -161,19 +168,36 @@
 
   // ================================================================ sheet and questions
   const sheet = $("sheet"), panel = $("panel");
-  let sheetClosed = null;
-  function openSheet(build, onClose) {
-    const back = document.activeElement;
-    panel.className = "panel";
+  const pages = [];                          // a page opened from settings goes back to settings
+  function openSheet(build, onClose, o) {
+    const back = document.activeElement, under = pages[pages.length - 1], me = Object.assign({ page: false }, o);
+    if (under) { under.kids = [...panel.childNodes]; under.top = panel.scrollTop; }
+    const show = (p) => { sheet.className = "sheet" + (p.page ? " page" : ""); };
+    pages.push(me);
+    show(me);
     panel.replaceChildren(...build());
     sheet.hidden = false;
-    sheetClosed = () => { sheet.hidden = true; panel.replaceChildren(); lockScroll(); if (back && back.focus && document.contains(back)) back.focus({ preventScroll: true }); if (onClose) onClose(); };
-    openLayer(() => { const f = sheetClosed; sheetClosed = null; if (f) f(); });
+    me.close = openLayer(() => {
+      pages.pop();
+      if (under) {
+        show(under);
+        panel.replaceChildren(...under.kids);
+        panel.scrollTop = under.top;
+        if (under.again) under.again();
+      } else { sheet.hidden = true; panel.replaceChildren(); }
+      lockScroll();
+      if (back && back.focus && document.contains(back)) back.focus({ preventScroll: true });
+      if (onClose) onClose();
+    });
     lockScroll();
     const first = panel.querySelector("[data-first]");
     (first || panel).focus({ preventScroll: true });
     panel.scrollTop = 0;
+    return me;
   }
+  const pageHead = (t) => h("div", { class: "panelhead" },
+    h("button", { class: "act back", type: "button", "aria-label": "返回", title: "返回", onclick: () => closeLayer() }, icon("left")), h("h2", { text: t }));
+  function again() { const p = pages[pages.length - 1]; if (p && p.again) p.again(); }
   sheet.addEventListener("click", (e) => { if (e.target === sheet) closeLayer(); });
   function trapTab(box, e) {
     if (e.key !== "Tab") return;
@@ -348,7 +372,8 @@
   function nextPoll() {
     if (misses) return Math.min(30000, 2500 * Math.pow(2, Math.min(misses, 4) - 1));
     if (document.hidden) return 15000;
-    return Date.now() - lastTouch > 10 * 60000 ? 8000 : 2500;
+    const idle = Date.now() - lastTouch;
+    return coming.size || idle < 2 * 60000 ? 1500 : idle > 10 * 60000 ? 8000 : 2500;
   }
   function schedule(ms) { clearTimeout(pollTimer); pollTimer = setTimeout(poll, ms === undefined ? nextPoll() : ms); }
   async function poll() {
@@ -419,6 +444,7 @@
       if (got.length) arrived(got);
     }
     draw();
+    readLive();
   }
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {                   // let the browser finish uploads without the page, where it knows how
@@ -444,7 +470,7 @@
       document.title = "(" + unseen + ") 中转站";
       if (navigator.setAppBadge) navigator.setAppBadge(unseen).catch(() => {});
     }
-    const it = got[got.length - 1], from = it.dev ? it.dev + "发来" : "收到";
+    const it = got[got.length - 1], from = it.dev ? who(it.dev) + "发来" : "收到";
     let what = got.length > 1 ? from + " " + got.length + " 个" : from + " " + short(it.name, 40), opt = { ms: 6000 };
     if (got.length === 1) {
       if (it.note) {
@@ -464,10 +490,18 @@
 
   // ================================================================ rows
   const listEl = $("list");
-  const watcher = window.IntersectionObserver ? new IntersectionObserver((es) => {
-    for (const e of es) if (e.isIntersecting) { watcher.unobserve(e.target); if (e.target._fill) e.target._fill(); }
-  }, { rootMargin: "700px 0px" }) : null;
-  function whenSeen(el, fill) { el._fill = fill; if (watcher) watcher.observe(el); else fill(); }
+  // previews and words are fetched a little before they scroll into view, whichever box does the scrolling
+  let watcher = null;
+  function watch() {
+    if (!window.IntersectionObserver) return;
+    if (watcher) watcher.disconnect();
+    watcher = new IntersectionObserver((es) => {
+      for (const e of es) if (e.isIntersecting) { const f = e.target._fill; e.target._fill = null; watcher.unobserve(e.target); if (f) f(); }
+    }, { root: wideMQ.matches ? $("app") : null, rootMargin: "700px 0px" });
+    for (const r of rows.values()) if (r.li._fill) watcher.observe(r.li);
+  }
+  watch();
+  function whenSeen(el, fill) { if (watcher) { el._fill = fill; watcher.observe(el); } else fill(); }
 
   function badge(name, kind) {
     const zh = { audio: "音频", video: "视频" }[kind], ext = R.extOf(name);
@@ -491,14 +525,14 @@
     const r = { id, note, kind };
     r.li = h("li", { class: "row" + (note ? " note" : ""), "data-id": id });
     r.check = h("span", { class: "check" }, icon("check"));
-    r.track = h("span", { class: "track", hidden: true });
+    r.track = h("div", { class: "track", hidden: true }, h("i"));
     r.sub = h("div", { class: "sub" });
     r.acts = h("div", { class: "acts" });
     if (note) {
       r.text = h("div", { class: "text wait", text: "…" });
       r.li.append(r.check, r.text, r.sub, r.acts, r.track);
     } else {
-      r.thumb = h("div", { class: "thumb" + (kind === "pdf" ? " top" : "") }, badge(name, kind));
+      r.thumb = h("div", { class: "thumb" + (kind === "pdf" ? " page1" : "") }, badge(name, kind));
       r.name = h("div", { class: "name" });
       r.pv = h("div", { class: "pv", hidden: true });
       r.li.append(r.check, r.thumb, h("div", { class: "info" }, r.name, r.sub, r.pv), r.acts, r.track);
@@ -511,7 +545,7 @@
     r.li.addEventListener("contextmenu", (e) => {
       if (e.target.closest("a") || r.pending || selecting) return;
       e.preventDefault();
-      openMenu(r.id, e.clientX, e.clientY, e.pointerType);
+      openMenu(r.id, e.clientX, e.clientY);
     });
     if (finePointer) {
       r.li.addEventListener("pointerenter", () => readyDrag(r.id));
@@ -599,7 +633,7 @@
     })));
     all.sort((a, b) => b.stamp - a.stamp || (a.id < b.id ? 1 : -1));
     for (const id of selected) if (!v.byId.has(id)) selected.delete(id);
-    if (selecting && !v.items.length) closeLayer();
+    if (selecting && !v.items.length) setSelecting(false);
 
     // filter row
     const count = { all: all.length, pics: 0, words: 0, files: 0 };
@@ -610,18 +644,24 @@
       else count.files++;
     }
     const cats = ["pics", "words", "files"].filter((k) => count[k]);
-    if (filter !== "all" && !count[filter]) filter = "all";
+    if (filter !== "all" && !count[filter] && !finding) {
+      const l = filterLayer;
+      filter = "all";
+      filterLayer = null;
+      if (l && layers[layers.length - 1] === l) closeLayer();
+    }
+    FILTERS.pics = videos ? "图片视频" : "图片";
     const images = v.items.filter((it) => it.kind === "image");
     const showBar = (cats.length > 1 && all.length > 4) || filter !== "all";
     $("bar").hidden = finding || (!showBar && images.length < 2);
     $("chips").hidden = !showBar;
     if (showBar) {
-      const names = { all: "全部", pics: videos ? "图片视频" : "图片", words: "文字", files: "文件" };
+      const names = Object.assign({ all: "全部" }, FILTERS);
       const want = ["all"].concat(cats).map((k) => k + ":" + names[k] + ":" + (filter === k)).join();
       if ($("chips")._want !== want) {
         $("chips")._want = want;
         $("chips").replaceChildren(...["all"].concat(cats).map((k) => h("button", {
-          class: "chip", type: "button", "aria-pressed": String(filter === k), onclick: () => { filter = k; draw(); }
+          class: "chip", type: "button", "aria-pressed": String(filter === k), onclick: () => setFilter(k)
         }, h("span", { text: names[k] }))));
       }
     }
@@ -689,14 +729,15 @@
     empty.hidden = !!shown.length || (!loaded && !all.length && online);
     if (!empty.hidden) {
       setText(empty, all.length ? (query ? "没有找到“" + query + "”。" : "没有这一类。")
-        : "还没有东西。\n在上面输入文字，或者粘贴、拖入图片和文件，\n其他设备几秒内就能拿到。");
+        : "还没有东西。\n" + (narrow() ? "在下面输入文字，或者选图片、文件" : "在上面输入文字，或者粘贴、拖入图片和文件") + "，\n其他设备几秒内就能拿到。");
     }
-    $("findBtn").disabled = selecting || (!all.length && !finding);
+    $("findBtn").disabled = !all.length;
     $("selectBtn").disabled = !v.items.length;
     document.body.classList.toggle("selecting", selecting);
-    drawSel(v);
+    drawSel();
+    drawHead();
     drawMeta();
-    if (vId && !v.byId.has(vId)) closeLayer(layers.length);
+    if (vId && !v.byId.has(vId)) closeViewer();
   }
   function updateRow(r, it) {
     const q = it.q;
@@ -708,7 +749,9 @@
     if (r.name) setText(r.name, it.name);
     r.li.setAttribute("aria-label", it.note ? "文字" : it.name);
     // buttons
-    const mode = q ? "q:" + q.state : "ok:" + it.kind + (it.pinned ? "p" : "");
+    r.li.classList.toggle("open", vId === it.id && docked());
+    const brief = narrow() || !finePointer;  // fingers: fewer, and everything else behind "更多"
+    const mode = q ? "q:" + q.state : "ok:" + it.kind + (it.pinned ? "p" : "") + brief;
     if (r.mode !== mode) {
       r.mode = mode;
       const get = () => view().byId.get(r.id);
@@ -719,10 +762,11 @@
         ].filter(Boolean));
       } else {
         r.acts.replaceChildren(...[
-          canCopy(it) ? act("copy", it.kind === "pdf" ? "复制文字" : "复制", (b) => copyOne(get(), b)) : null,
-          it.kind === "video" || it.kind === "audio" ? act("play", "播放", () => openViewer(r.id)) : null,
+          canCopy(it) && !(brief && it.kind === "pdf") ? act("copy", it.kind === "pdf" ? "复制文字" : "复制", (b) => copyOne(get(), b)) : null,
+          !brief && (it.kind === "video" || it.kind === "audio") ? act("play", "播放", () => openViewer(r.id)) : null,
           it.note ? null : act("down", isApple ? "保存" : "下载", (b) => saveItems([get()], b)),
-          act("trash", "删除", () => removeItems([get()].filter(Boolean)), "del")
+          brief ? act("more", "更多", (b) => { const x = b.getBoundingClientRect(); openMenu(r.id, x.right - 200, x.bottom + 4); })
+            : act("trash", "删除", () => removeItems([get()].filter(Boolean)), "del")
         ].filter(Boolean));
       }
     }
@@ -762,46 +806,157 @@
         r.sub.replaceChildren(...(it.pinned ? [h("span", { class: "pinmark" }, icon("pin")), " "] : []), s);
       }
     }
-    const on = p !== null && p < 1 && !(q && (q.state === "fail" || q.state === "wait" || q.note));
+    const on = p !== null && !(q && (q.state === "fail" || (q.state === "wait" && !p) || q.note));
     r.track.hidden = !on;
-    if (on) r.track.style.transform = "scaleX(" + Math.max(.02, p) + ")";
+    if (on) setTrack(r.track, p);
   }
+  function setTrack(el, p) {                 // full but not finished: it breathes
+    el.firstChild.style.transform = "scaleX(" + Math.min(1, Math.max(.015, p)) + ")";
+    el.classList.toggle("wait", p >= 1);
+  }
+
+  // ================================================================ one bar for everything on its way out
+  let upTimer = 0, upSeen = false, upDone = 0;
+  const spell = (sec) => (sec < 60 ? Math.max(1, sec < 20 ? Math.round(sec) : Math.round(sec / 5) * 5) + " 秒" : Math.round(sec / 60) + " 分钟");
+  function drawUp() {
+    if (!up) return;
+    const s = up.sum(), going = s.n > s.ready, bar = $("upbar"), now = Date.now();
+    clearTimeout(upTimer);
+    if (going) {
+      upTimer = setTimeout(drawUp, 300);
+      upDone = 0;
+      if (!upSeen && now - s.since < 250) return;       // most texts are gone before a bar would help
+      upSeen = true;
+      const files = s.files > 0, count = s.n > 1 ? s.n + " 个" : files ? short(s.name, 26) : "文字";
+      const stuck = up.stopped ? "等着换令牌" : !online || up.pause === "network" ? "没有网络，连上后自动继续" : up.pause === "limit" ? "GitHub 限速，" + clock(up.wakeAt) + " 继续" : "";
+      setText($("upText"), stuck || (s.saving ? "正在保存 " : "正在上传 ") + count);
+      setText($("upNum"), Math.floor(s.p * 100) + "%" + (!stuck && s.left >= 3 && !s.saving ? "  ·  还要约 " + spell(s.left) : ""));
+      setTrack($("upTrack"), s.p);
+      $("upTrack").classList.toggle("wait", !stuck && s.saving);
+      const hint = !stuck && !finePointer && s.left > 10;
+      $("upHint").hidden = !hint;
+      if (hint) setText($("upHint"), "切到别的 App 会暂停，回到这里自动接着传。");
+      bar.classList.toggle("bad", !!stuck);
+      bar.hidden = false;
+      return;
+    }
+    if (upSeen && !upDone) {
+      upDone = now;
+      const failed = up.items.some((q) => q.state === "fail");
+      if (s.ready && !failed) {
+        setText($("upText"), s.files ? "已传好" + (s.n > 1 ? " " + s.n + " 个" : "") : "已发送");
+        setText($("upNum"), "");
+        setTrack($("upTrack"), 1);
+        $("upTrack").classList.remove("wait");
+        $("upHint").hidden = true;
+        bar.classList.remove("bad");
+      } else upDone = 1;
+    }
+    if (upSeen && now - upDone < 1600) { upTimer = setTimeout(drawUp, 200); return; }
+    upSeen = false;
+    bar.hidden = true;
+  }
+
+  // ---- what the other devices are sending right now. They say so every half minute; in between it is worked out
+  const coming = new Map();                  // device id -> {sha, seen, dev, n, name, size, sent, rate, at}
+  let comingTimer = 0;
+  async function readLive() {
+    const list = ((view.base && view.base.live) || []).filter((l) => !up || l.uid !== up.uid);
+    for (const id of [...coming.keys()]) if (!list.some((l) => l.uid === id)) coming.delete(id);
+    await Promise.all(list.map(async (l) => {
+      if (coming.has(l.uid) && coming.get(l.uid).sha === l.sha) return;
+      try {
+        const j = JSON.parse(await (await client.getPart(l.sha, l.size)).text());
+        if (Math.abs(Date.now() - j.at) < 10 * 60000) coming.set(l.uid, Object.assign({}, coming.get(l.uid), j, { sha: l.sha, seen: Date.now(), dev: l.dev }));
+      } catch (e) { /* next time */ }
+    }));
+    drawComing();
+  }
+  function drawComing() {
+    clearTimeout(comingTimer);
+    const box = $("coming"), now = Date.now(), want = [];
+    for (const [id, c] of coming) {
+      if (now - c.seen > 75000) { coming.delete(id); continue; }       // it went quiet: phone locked, page closed
+      const p = c.p = Math.max(c.p || 0, Math.min(.98, (c.sent + (c.rate * (now - c.seen + 1500)) / 1000) / (c.size || 1)) || 0);
+      if (!c.li) {
+        c.track = h("div", { class: "track" }, h("i"));
+        c.t = h("div", { class: "name" });
+        c.s = h("div", { class: "sub" });
+        c.li = h("li", { class: "row coming1" }, h("div", { class: "thumb" }, icon("in")), h("div", { class: "info" }, c.t, c.s), c.track);
+      }
+      setText(c.t, who(c.dev || "另一台设备") + "正在上传 " + (c.n > 1 ? c.n + " 个" : short(String(c.name || "文件"), 40)));
+      setText(c.s, fmtSize(+c.size || 0) + "  ·  " + (p < .98 ? "约 " + Math.floor(p * 100) + "%" : "马上就好"));
+      setTrack(c.track, p);
+      want.push(c.li);
+    }
+    box.hidden = !want.length;
+    if (want.length !== box.children.length || want.some((el, i) => box.children[i] !== el)) box.replaceChildren(...want);
+    if (want.length) comingTimer = setTimeout(drawComing, 500);
+  }
+
   let upSig = "";
   function uploadChanged() {
     const sig = up.items.map((q) => q.id + q.state + (q.thumb ? 1 : 0)).join() + up.pause + !!up.stopped;
-    if (sig !== upSig) { upSig = sig; drawSoon(); keepAwake(); return; }
+    if (sig !== upSig) { upSig = sig; drawSoon(); drawUp(); keepAwake(); return; }
     if (!uploadChanged.t) {
       uploadChanged.t = requestAnimationFrame(() => {
         uploadChanged.t = 0;
         for (const q of up.items) { const r = rows.get(q.id); if (r && r.pending) updateSub(r, { q, note: q.note, size: q.size, id: q.id }); }
-        drawMeta();
+        drawUp();
       });
     }
   }
+  const FILTERS = { pics: "图片视频", words: "文字", files: "文件" };
   function drawMeta() {
     if (!client) return;
     const v = view();
-    const going = up ? up.items.filter((q) => q.state !== "fail") : [];
     let t, warn = false;
-    if (going.length) {
-      const big = going.reduce((a, q) => a + q.size, 0), done = going.reduce((a, q) => a + q.size * up.progress(q), 0);
-      t = (online ? "正在传 " : "没有网络，等着传 ") + going.length + " 个" + (online && big > 2e6 ? "  ·  " + Math.floor((done / big) * 100) + "%" : "");
-      warn = !online;
-    } else if (!online) { t = v.items.length ? "离线，显示的是上次的内容" : "连不上 GitHub，正在重试"; warn = true; }
+    const tell = (l) => l.length + " 个  ·  " + fmtSize(l.reduce((a, it) => a + it.size, 0));
+    if (selecting) { const l = chosen(); t = l.length ? fmtSize(l.reduce((a, it) => a + it.size, 0)) : "点一下就选中"; }
+    else if (!online) { t = v.items.length ? "离线，显示的是上次的内容" : "连不上 GitHub，正在重试"; warn = true; }
     else if (!loaded && !v.items.length) t = "正在连接…";
-    else t = v.items.length + " 个  ·  " + fmtSize(v.items.reduce((a, it) => a + it.size, 0));
+    else t = tell(filter === "all" || finding ? v.items : v.items.filter(inFilter));
     setText($("meta"), t);
     $("meta").classList.toggle("warn", warn);
   }
+  // the title line says where you are, with a way back whenever that isn't the start
+  function drawHead() {
+    const sub = selecting || finding || filter !== "all";
+    $("backBtn").hidden = !sub;
+    $("title").hidden = finding && !selecting;
+    $("finder").hidden = !finding || selecting;
+    $("topact").hidden = selecting || finding;
+    $("selAll").hidden = !selecting;
+    setText($("hTitle"), selecting ? "已选 " + selected.size + " 个" : filter !== "all" ? FILTERS[filter] : "中转站");
+    document.body.classList.toggle("finding", finding);
+  }
+  $("backBtn").addEventListener("click", () => { if (selecting) setSelecting(false); else if (finding) setFinding(false); else setFilter("all"); });
+  let filterLayer = null;
+  function setFilter(k) {
+    if (k === filter) return;
+    if (k === "all") {
+      const l = filterLayer;
+      if (l && layers[layers.length - 1] === l) { closeLayer(); return; }
+      filterLayer = null;                    // something is open above it: its step in the history just does nothing later
+    }
+    filter = k;
+    if (k !== "all" && !filterLayer) {
+      const l = openLayer(() => { if (filterLayer !== l) return; filterLayer = null; filter = "all"; draw(); });
+      filterLayer = l;
+    }
+    draw();
+    toTop();
+  }
+  function toTop(soft) { (wideMQ.matches ? $("app") : window).scrollTo({ top: 0, behavior: soft ? "smooth" : "auto" }); }
 
   // ================================================================ choosing several
+  let selLayer = null, findLayer = null;
   function setSelecting(on) {
     if (selecting === on) return;
-    if (!on) { closeLayer(); return; }
+    if (!on) { closeTo(selLayer); return; }
     selecting = true;
-    openLayer(() => { selecting = false; selected.clear(); $("selbar").hidden = true; $("selectBtn").classList.remove("on"); draw(); });
+    selLayer = openLayer(() => { selecting = false; selected.clear(); $("selbar").hidden = true; draw(); });
     $("selbar").hidden = false;
-    $("selectBtn").classList.add("on");
     draw();
   }
   function toggle(id) { if (selected.has(id)) selected.delete(id); else selected.add(id); draw(); }
@@ -810,8 +965,6 @@
   function drawSel() {
     if (!selecting) return;
     const list = chosen(), on = shownIds();
-    setText($("selCount"), "已选 " + list.length + " 个");
-    setText($("selSize"), list.length ? "  ·  " + fmtSize(list.reduce((a, it) => a + it.size, 0)) : "");
     setText($("selAll"), on.length && on.every((id) => selected.has(id)) ? "全不选" : "全选");
     $("selCopy").disabled = !list.some(canCopy);
     for (const b of ["selDown", "selPin", "selDel"]) $(b).disabled = !list.length;
@@ -833,12 +986,11 @@
   // ================================================================ search
   function setFinding(on) {
     if (finding === on) return;
-    if (!on) { closeLayer(selecting ? 2 : 1); return; }
+    if (!on) { closeTo(findLayer); return; }
     finding = true;
-    openLayer(() => { finding = false; query = ""; $("find").value = ""; $("finder").hidden = true; draw(); });
-    $("finder").hidden = false;
+    findLayer = openLayer(() => { finding = false; query = ""; $("find").value = ""; draw(); });
     draw();
-    window.scrollTo(0, 0);
+    toTop();
     $("find").focus();
     // newest first, a few at a time: GitHub doesn't like hundreds of requests at once
     const need = view().items.filter((it) => (it.note || (it.kind === "text" && it.size <= TEXT_PEEK)) && !texts.has(it.id)).reverse();
@@ -846,15 +998,19 @@
     for (let i = 0; i < 6; i++) read();
   }
   $("findBtn").addEventListener("click", () => setFinding(!finding));
-  $("findClose").addEventListener("click", () => setFinding(false));
+  $("findClose").addEventListener("click", () => {
+    if (!$("find").value) { setFinding(false); return; }
+    $("find").value = query = "";
+    draw();
+    $("find").focus();
+  });
   $("find").addEventListener("input", () => { query = $("find").value.trim().toLowerCase(); draw(); });
 
   // ================================================================ menu (long press, right click)
   const menuwrap = $("menuwrap"), menu = $("menu");
-  function openMenu(id, x, y, pointer) {
+  function openMenu(id, x, y, inViewer) {
     const it = view().byId.get(id);
     if (!it) return;
-    const inViewer = !$("viewer").hidden;
     if (!toastDo || toastEl._soft) hideToast();
     const rowsOf = [
       inViewer ? null : ["open", "打开", () => openViewer(id), "after"],
@@ -871,7 +1027,8 @@
         if (after === "after") closeLayer().then(go);
         else { go(); closeLayer(); }
       } }, icon(ic), label)));
-    const low = narrow() || pointer === "touch";
+    const low = narrow();
+    if (low) menu.append(h("button", { class: "stop", type: "button", onclick: () => closeLayer() }, "取消"));
     menuwrap.classList.toggle("low", low);
     menuwrap.hidden = false;
     menu.style.left = menu.style.top = "";
@@ -1299,19 +1456,19 @@
     const used = new Set();
     list.forEach((x) => { x.name = unique(x.name, used); });
     up.add(list).forEach((q) => mine.add(q.id));
-    if (!(o && o.quiet)) window.scrollTo({ top: 0, behavior: "smooth" });
+    if (!(o && o.quiet)) toTop(true);
   }
   function sendText(text) {
     if (!text.trim() || !up) return;
     if (text.length > NOTE_MAX) { enqueue([new File([text], "文字 " + nowTag() + ".txt", { type: "text/plain" })]); return; }
     up.add([{ text, dev: device }]).forEach((q) => mine.add(q.id));
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    toTop(true);
   }
 
   const input = $("input"), sendBtn = $("send");
   function fit() {
     input.style.height = "auto";
-    input.style.height = Math.min(input.scrollHeight, Math.round(window.innerHeight * .38)) + "px";
+    input.style.height = Math.min(input.scrollHeight, Math.round(window.innerHeight * (narrow() ? .3 : .38))) + "px";
     sendBtn.disabled = !input.value.trim();
     try { if (input.value) localStorage.setItem("relay.draft", input.value.slice(0, 100000)); else localStorage.removeItem("relay.draft"); } catch (e) { /* only a convenience */ }
   }
@@ -1433,27 +1590,68 @@
   const viewer = $("viewer"), vBody = $("vBody");
   let vId = null, vSeq = 0, vUrls = [];
   const order = () => shownIds();
+  let expanded = false, vLayer = null;       // expanded: the right half blown up to the whole window
+  const docked = () => wideMQ.matches && !expanded;
   function openViewer(id) {
     const it = view().byId.get(id);
     if (!it) return;
     if (toastEl._soft) hideToast();
-    if (viewer.hidden) {
-      const back = rows.get(id) && rows.get(id).li;
-      viewer.hidden = false;
-      document.body.classList.add("viewing");
-      openLayer(() => {
-        vSeq++;
-        vId = null;
-        viewer.hidden = true;
-        document.body.classList.remove("viewing");
-        clearView();
-        lockScroll();
-        if (back && back.isConnected) back.scrollIntoView({ block: "nearest" });
-      });
-      lockScroll();
-      $("vClose").focus({ preventScroll: true });
-    }
+    const first = viewer.hidden;
+    viewer.hidden = false;
+    frame();
+    if (first && !docked()) $("vClose").focus({ preventScroll: true });
     showItem(it);
+  }
+  function frame() {
+    const side = docked(), over = !viewer.hidden && !side;
+    viewer.classList.toggle("side", side);
+    if (side) viewer.removeAttribute("aria-modal"); else viewer.setAttribute("aria-modal", "true");
+    document.body.classList.toggle("viewing", over);
+    setIcon($("vClose"), side ? "x" : "left");
+    $("vClose").title = side ? "关闭" : "返回";
+    $("vClose").setAttribute("aria-label", $("vClose").title);
+    $("vFull").hidden = !wideMQ.matches;
+    setIcon($("vFull"), expanded ? "small" : "full");
+    $("vFull").title = expanded ? "缩回右边" : "铺满窗口";
+    $("vFull").setAttribute("aria-label", $("vFull").title);
+    if (over && !vLayer) {
+      const l = openLayer(() => {
+        if (vLayer !== l) return;
+        vLayer = null;
+        if (expanded && wideMQ.matches) { expanded = false; frame(); refit(); } else hideViewer();
+      });
+      vLayer = l;
+    } else if (!over && vLayer) {            // the list is in view again: nothing to go back from
+      const l = vLayer;
+      vLayer = null;
+      closeTo(l);
+    }
+    lockScroll();
+  }
+  function hideViewer() {
+    const back = vId && rows.get(vId) && rows.get(vId).li;
+    vSeq++;
+    vId = null;
+    expanded = false;
+    viewer.hidden = true;
+    clearView();
+    frame();
+    if (back && back.isConnected) { back.classList.remove("open"); back.scrollIntoView({ block: "nearest" }); }
+  }
+  function closeViewer() {
+    if (viewer.hidden) return Promise.resolve();
+    const l = vLayer;
+    if (docked() || !l || expanded) { vLayer = null; hideViewer(); return l ? closeTo(l) : Promise.resolve(); }
+    return closeTo(l);
+  }
+  // the window changed shape under an open file: a PDF is laid out for its width
+  let fitW = 0;
+  function refit() {
+    if (viewer.hidden || !vId) return;
+    const it = view().byId.get(vId), w = vBody.clientWidth;
+    if (!it || it.kind !== "pdf" || Math.abs(w - fitW) < 24) return;
+    const at = vBody.scrollTop / Math.max(1, vBody.scrollHeight);
+    showItem(it, at);
   }
   function clearView() { vBody.replaceChildren(); vUrls.forEach((u) => URL.revokeObjectURL(u)); vUrls = []; }
   function blobUrl(b) { const u = URL.createObjectURL(b); vUrls.push(u); return u; }
@@ -1463,9 +1661,10 @@
     const d = new Date(it.stamp), p = busy.get(it.id);
     setText($("vSub"), [it.note ? null : fmtSize(it.size), dayLabel(d).replace(/  周.$/, "") + " " + clock(it.stamp), it.dev || null, p !== undefined && p < 1 ? "读取中 " + Math.floor(p * 100) + "%" : null].filter(Boolean).join("  ·  "));
   }
-  function showItem(it) {
+  function showItem(it, at) {
     const seq = ++vSeq;
     vId = it.id;
+    for (const r of rows.values()) r.li.classList.toggle("open", docked() && r.id === vId);
     clearView();
     vBody.scrollTop = 0;
     vBody.className = "vbody" + (it.note || it.kind === "text" ? " paper" : "");
@@ -1512,7 +1711,7 @@
       fetchItem(it).then((b) => { if (seq !== vSeq) return; el.src = blobUrl(b); el.onerror = () => broke(); vBody.replaceChildren(el); }, broke);
       return;
     }
-    if (it.kind === "pdf") { showPdf(it, seq, broke); return; }
+    if (it.kind === "pdf") { showPdf(it, seq, broke, at); return; }
     info("这种文件不能在网页里打开。\n点“" + (isApple ? "保存" : "下载") + "”拿到原文件。");
   }
   async function showPicture(it, seq, broke) {
@@ -1595,7 +1794,7 @@
       start = null;
       if (s === 1 && quick && moved > 8) {
         if (Math.abs(dx) > Math.max(56, Math.abs(dy))) { if (step(dx < 0 ? 1 : -1)) return; }
-        else if (dy > 110) { closeLayer(); return; }
+        else if (dy > 110) { closeViewer(); return; }
         paint(true);
         return;
       }
@@ -1608,14 +1807,15 @@
     stage.addEventListener("pointercancel", (e) => { pts.delete(e.pointerId); start = null; if (s === 1) paint(true); });
     stage.addEventListener("wheel", (e) => { e.preventDefault(); const p = at(e); zoomTo(s * Math.exp(-e.deltaY * (e.ctrlKey ? .01 : .0022)), p.x, p.y); }, { passive: false });
   }
-  async function showPdf(it, seq, broke) {
+  async function showPdf(it, seq, broke, at) {
+    fitW = vBody.clientWidth;
     const note = h("p", { class: "vnote", text: "正在打开…" });
     vBody.replaceChildren(note);
     let doc;
     try { doc = await pdfOf(it); } catch (e) { broke(e && e.code ? e : null); return; }
     if (seq !== vSeq) return;
     setText(note, "共 " + doc.numPages + " 页");
-    const width = Math.min(vBody.clientWidth - 16, 920), dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const width = Math.min(vBody.clientWidth - 16, 1100), dpr = Math.min(window.devicePixelRatio || 1, 2);
     const p1 = await doc.getPage(1), v1 = p1.getViewport({ scale: 1 });
     // every page gets its place at once; it is painted when it scrolls near, and let go when far away
     const seen = new IntersectionObserver((es) => {
@@ -1645,14 +1845,18 @@
       vBody.append(c);
       seen.observe(c);
     }
+    if (at) vBody.scrollTop = at * vBody.scrollHeight;
   }
   function step(d) {
     const ids = order(), n = ids[ids.indexOf(vId) + d], it = n && view().byId.get(n);
     if (!it) return false;
     showItem(it);
+    const r = docked() && rows.get(it.id);
+    if (r) r.li.scrollIntoView({ block: "nearest" });
     return true;
   }
-  $("vClose").addEventListener("click", () => closeLayer());
+  $("vClose").addEventListener("click", () => { if (vLayer) closeTo(vLayer); else closeViewer(); });
+  $("vFull").addEventListener("click", () => { if (expanded) { closeTo(vLayer); return; } expanded = true; frame(); refit(); });
   $("vPrev").addEventListener("click", () => step(-1));
   $("vNext").addEventListener("click", () => step(1));
   const vItem = () => view().byId.get(vId);
@@ -1661,20 +1865,22 @@
   $("vShare").addEventListener("click", () => shareItems([vItem()]));
   $("vDel").addEventListener("click", () => {
     const it = vItem(), ids = order(), i = ids.indexOf(vId), next = ids[i + 1] || ids[i - 1];
-    if (next) { showItem(view().byId.get(next)); removeItems([it]); } else closeLayer().then(() => removeItems([it]));
+    if (next) { showItem(view().byId.get(next)); removeItems([it]); } else closeViewer().then(() => removeItems([it]));
   });
-  $("vMore").addEventListener("click", (e) => { const b = e.currentTarget.getBoundingClientRect(); openMenu(vId, b.right - 200, b.bottom + 6); });
-  viewer.addEventListener("keydown", (e) => trapTab(viewer, e));
+  $("vMore").addEventListener("click", (e) => { const b = e.currentTarget.getBoundingClientRect(); openMenu(vId, b.right - 200, b.bottom + 6, true); });
+  viewer.addEventListener("keydown", (e) => { if (!docked()) trapTab(viewer, e); });
 
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && layers.length) { e.preventDefault(); closeLayer(); return; }
+    if (e.key === "Escape" && !viewer.hidden) { closeViewer(); return; }
     if ($("app").hidden || editable(e.target)) return;
     if (!viewer.hidden && sheet.hidden && menuwrap.hidden) {
       if (e.target.tagName === "VIDEO" || e.target.tagName === "AUDIO") return;
       if (e.key === "ArrowLeft") step(-1);
       if (e.key === "ArrowRight") step(1);
+      if (docked() && (e.key === "ArrowUp" || e.key === "ArrowDown") && !vBody.contains(e.target)) { e.preventDefault(); step(e.key === "ArrowUp" ? -1 : 1); }
       if (e.key === "Delete") $("vDel").click();
-      return;
+      if (!docked()) return;
     }
     if (e.key === "/" && !layers.length) { e.preventDefault(); setFinding(true); }
   });
@@ -1689,63 +1895,74 @@
     return b;
   }
   async function openSettings() {
+    const kids = await settingsKids();
+    const me = openSheet(() => kids, null, { page: true, again: async () => {      // back from a page further in: fresh numbers
+      const next = await settingsKids(), top = panel.scrollTop;
+      if (pages[pages.length - 1] !== me) return;
+      panel.replaceChildren(...next);
+      panel.scrollTop = top;
+    } });
+  }
+  const group = (t) => h("p", { class: "group", text: t });
+  async function settingsKids() {
     const [cacheSize, notify, repo] = [await cache.size(), await db.get("kv", "notify").catch(() => false), client.cfg];
     await readShared();
     const v = view(), total = v.items.reduce((a, it) => a + it.size, 0);
-    openSheet(() => {
-      const name = h("input", { type: "text", value: device, maxlength: 12, "aria-label": "这台设备的名字" });
-      name.value = device;
-      name.addEventListener("change", () => { device = R.cleanDevice(name.value) || guessDevice(); name.value = device; db.put("kv", device, "device"); draw(); });
-      const days = h("select", { "aria-label": "自动清理" }, [[0, "不清理"], [3, "3 天前的"], [7, "7 天前的"], [30, "30 天前的"], [90, "90 天前的"]].map(([d, t]) => {
-        const o = h("option", { value: String(d), text: t }); o.selected = (shared.autoDays || 0) === d; return o;
-      }));
-      days.addEventListener("change", () => {
-        shared.autoDays = +days.value;
-        tidyAt = Date.now() + 60000;
-        pushOp({ k: "set", patch: { autoDays: +days.value } });
-        toast(+days.value ? "所有设备都会按这个来：" + days.value + " 天前的自动删掉，置顶的留着。" : "不再自动清理。", { ms: 4000 });
-      });
-      const installed = matchMedia("(display-mode: standalone)").matches || navigator.standalone;
-      const folderBtns = () => (folder
-        ? [h("button", { class: "btn", type: "button", text: "换文件夹", onclick: pickFolder }), h("button", { class: "btn", type: "button", text: "关闭", onclick: () => { folder = null; db.del("kv", "folder"); banner("folder", null); refresh(); } })]
-        : [h("button", { class: "btn", type: "button", text: "选文件夹", onclick: pickFolder })]);
-      const pickFolder = async () => {
-        try {
-          const handle = await window.showDirectoryPicker({ id: "relay", mode: "readwrite" });
-          folder = { handle, since: Date.now() };
-          await db.put("kv", folder, "folder");
-          refresh();
-          toast("以后别的设备传来的文件会自动存进“" + handle.name + "”。", { ms: 4000 });
-        } catch (e) { if (e.name !== "AbortError") toast("这个文件夹不让用，在桌面新建一个再选。", { err: true }); }
-      };
-      const refresh = () => { const n = folderOpt(); fEl.replaceWith(n); fEl = n; };
-      const folderOpt = () => opt("自动存到文件夹", folder ? "别的设备传来的文件会自动存进“" + folder.handle.name + "”，之后就是电脑里的普通文件，可以随便复制、拖进任何上传框。" : "选一个文件夹，别的设备传来的文件会自动存进去，之后就能像普通文件一样复制、拖进任何上传框。这个页面开着时才会存。", ...folderBtns());
-      let fEl = canFolder ? folderOpt() : null;
-      return [
-        h("div", { class: "panelhead" }, h("h2", { text: "设置" }), h("button", { class: "act", type: "button", "aria-label": "关闭", onclick: () => closeLayer() }, icon("x"))),
-        h("p", { class: "lead", text: repo.owner + "/" + repo.repo + "  ·  版本 " + VERSION }),
-        opt("添加设备", "显示一个二维码，另一台设备扫一下就连好，不用再粘贴令牌。", h("button", { class: "btn solid", type: "button", text: "二维码", onclick: () => closeLayer().then(showQr) })),
-        opt("这台设备叫", "发出去的东西会标上这个名字。", name),
-        fEl,
-        window.Notification && navigator.serviceWorker ? opt("新内容提醒", finePointer ? "页面在后台时弹系统通知。页面要开着，可能晚一分钟左右。" : "页面刚切到后台时能弹通知，手机把它彻底关掉以后就收不到了。", toggleBtn("新内容提醒", notify && Notification.permission === "granted", async (on) => {
-          if (on && (await Notification.requestPermission()) !== "granted") { toast("浏览器没给通知权限，到网站设置里打开。", { err: true }); on = false; }
-          await db.put("kv", on, "notify");
-          return on;
-        })) : null,
-        installed ? null : opt("装成应用", installEvent ? "有自己的图标和窗口。安卓的 Chrome 装好后，其他 App 的分享菜单里会多出“中转站”。" : isApple ? "在 Safari 里点分享按钮，选“添加到主屏幕”。装好后要再连接一次。" : "在浏览器菜单里选“安装应用”或“添加到主屏幕”。安卓的 Chrome 装好后，其他 App 的分享菜单里会多出“中转站”。",
-          installEvent ? h("button", { class: "btn", type: "button", text: "安装", onclick: async () => { const e = installEvent; installEvent = null; await closeLayer(); e.prompt(); } }) : null),
-        opt("自动清理", "对所有设备生效，置顶的不会清。", days),
-        opt("空间", "现在 " + v.items.length + " 个，" + fmtSize(total) + "。删掉的还留着约 " + fmtSize(shared.garbage || 0) + "，会定期自动清掉，也可以现在就清。",
-          h("button", { class: "btn", type: "button", text: "清掉", disabled: !(shared.garbage > 0), onclick: async (e) => {
-            const b = e.currentTarget;
-            b.disabled = true;
-            try { await client.squash(); await readShared(); toast("清好了。GitHub 那边的空间会过一阵子才真正释放。", { ms: 4500 }); } catch (err) { b.disabled = false; toast("没清成，" + say(err) + "。", { err: true }); }
-          } }), h("button", { class: "btn", type: "button", text: "全部删除", onclick: () => closeLayer().then(wipeAll) })),
-        opt("本机缓存", "看过、下过的文件在这台设备上留了一份，再打开就不用等。现在 " + fmtSize(cacheSize) + "。", h("button", { class: "btn", type: "button", text: "清空", disabled: !cacheSize, onclick: async (e) => { e.currentTarget.disabled = true; await db.clear("blobs"); await db.clear("meta"); toast("已清空本机缓存。"); } })),
-        opt("换令牌", "令牌过期或弄丢时用。", h("button", { class: "btn", type: "button", text: "换令牌", onclick: () => closeLayer().then(changeToken) })),
-        opt("在这台设备上退出", "删掉这台设备上的令牌和缓存，GitHub 里的文件不动。设备丢了的话，要去 GitHub 删掉那个令牌。", h("button", { class: "btn", type: "button", text: "退出", onclick: () => closeLayer().then(logout) }))
-      ].filter(Boolean);
+    const name = h("input", { type: "text", value: device, maxlength: 12, "aria-label": "这台设备的名字" });
+    name.value = device;
+    name.addEventListener("change", () => { device = R.cleanDevice(name.value) || guessDevice(); name.value = device; db.put("kv", device, "device"); draw(); });
+    const days = h("select", { "aria-label": "自动清理" }, [[0, "不清理"], [3, "3 天前的"], [7, "7 天前的"], [30, "30 天前的"], [90, "90 天前的"]].map(([d, t]) => {
+      const o = h("option", { value: String(d), text: t }); o.selected = (shared.autoDays || 0) === d; return o;
+    }));
+    days.addEventListener("change", () => {
+      shared.autoDays = +days.value;
+      tidyAt = Date.now() + 60000;
+      pushOp({ k: "set", patch: { autoDays: +days.value } });
+      toast(+days.value ? "所有设备都会按这个来：" + days.value + " 天前的自动删掉，置顶的留着。" : "不再自动清理。", { ms: 4000 });
     });
+    const installed = matchMedia("(display-mode: standalone)").matches || navigator.standalone;
+    const folderBtns = () => (folder
+      ? [h("button", { class: "btn", type: "button", text: "换文件夹", onclick: pickFolder }), h("button", { class: "btn", type: "button", text: "关闭", onclick: () => { folder = null; db.del("kv", "folder"); banner("folder", null); refresh(); } })]
+      : [h("button", { class: "btn", type: "button", text: "选文件夹", onclick: pickFolder })]);
+    const pickFolder = async () => {
+      try {
+        const handle = await window.showDirectoryPicker({ id: "relay", mode: "readwrite" });
+        folder = { handle, since: Date.now() };
+        await db.put("kv", folder, "folder");
+        refresh();
+        toast("以后别的设备传来的文件会自动存进“" + handle.name + "”。", { ms: 4000 });
+      } catch (e) { if (e.name !== "AbortError") toast("这个文件夹不让用，在桌面新建一个再选。", { err: true }); }
+    };
+    const refresh = () => { const n = folderOpt(); fEl.replaceWith(n); fEl = n; };
+    const folderOpt = () => opt("自动存到文件夹", folder ? "别的设备传来的文件会自动存进“" + folder.handle.name + "”，之后就是电脑里的普通文件，可以随便复制、拖进任何上传框。" : "选一个文件夹，别的设备传来的文件会自动存进去，之后就能像普通文件一样复制、拖进任何上传框。这个页面开着时才会存。", ...folderBtns());
+    let fEl = canFolder ? folderOpt() : null;
+    return [
+      pageHead("设置"),
+      group("设备"),
+      opt("添加设备", "显示一个二维码，另一台设备扫一下就连好，不用再粘贴令牌。", h("button", { class: "btn solid", type: "button", text: "二维码", onclick: showQr })),
+      opt("这台设备叫", "发出去的东西会标上这个名字。", name),
+      fEl,
+      window.Notification && navigator.serviceWorker ? opt("新内容提醒", finePointer ? "页面在后台时弹系统通知。页面要开着，可能晚一分钟左右。" : "页面刚切到后台时能弹通知，手机把它彻底关掉以后就收不到了。", toggleBtn("新内容提醒", notify && Notification.permission === "granted", async (on) => {
+        if (on && (await Notification.requestPermission()) !== "granted") { toast("浏览器没给通知权限，到网站设置里打开。", { err: true }); on = false; }
+        await db.put("kv", on, "notify");
+        return on;
+      })) : null,
+      installed ? null : opt("装成应用", installEvent ? "有自己的图标和窗口。安卓的 Chrome 装好后，其他 App 的分享菜单里会多出“中转站”。" : isApple ? "在 Safari 里点分享按钮，选“添加到主屏幕”。装好后要再连接一次。" : "在浏览器菜单里找“安装应用”“添加到桌面”或“添加到主屏幕”，以后点图标就能打开。",
+        installEvent ? h("button", { class: "btn", type: "button", text: "安装", onclick: async () => { const e = installEvent; installEvent = null; await closeLayer(); e.prompt(); } }) : null),
+      group("空间"),
+      opt("自动清理", "对所有设备生效，置顶的不会清。", days),
+      opt("已用空间", "现在 " + v.items.length + " 个，" + fmtSize(total) + "。删掉的还留着约 " + fmtSize(shared.garbage || 0) + "，会定期自动清掉，也可以现在就清。",
+        h("button", { class: "btn", type: "button", text: "清掉", disabled: !(shared.garbage > 0), onclick: async (e) => {
+          const b = e.currentTarget;
+          b.disabled = true;
+          try { await client.squash(); again(); toast("清好了。GitHub 那边的空间会过一阵子才真正释放。", { ms: 4500 }); } catch (err) { b.disabled = false; toast("没清成，" + say(err) + "。", { err: true }); }
+        } }), h("button", { class: "btn", type: "button", text: "全部删除", onclick: wipeAll })),
+      opt("本机缓存", "看过、下过的文件在这台设备上留了一份，再打开就不用等。现在 " + fmtSize(cacheSize) + "。", h("button", { class: "btn", type: "button", text: "清空", disabled: !cacheSize, onclick: async (e) => { e.currentTarget.disabled = true; await db.clear("blobs"); await db.clear("meta"); again(); toast("已清空本机缓存。"); } })),
+      group("账号"),
+      opt("GitHub 仓库", repo.owner + "/" + repo.repo + "  ·  网页版本 " + VERSION),
+      opt("换令牌", "令牌过期或弄丢时用。", h("button", { class: "btn", type: "button", text: "换令牌", onclick: changeToken })),
+      opt("在这台设备上退出", "删掉这台设备上的令牌和缓存，GitHub 里的文件不动。设备丢了的话，要去 GitHub 删掉那个令牌。", h("button", { class: "btn", type: "button", text: "退出", onclick: logout }))
+    ].filter(Boolean);
   }
   $("setBtn").addEventListener("click", openSettings);
   let installEvent = null;
@@ -1759,6 +1976,7 @@
       ops = []; saveOps();
       await client.wipe();
       await readShared();
+      again();
       toast("已全部删除。");
     } catch (e) { toast("没删成，" + say(e) + "。", { err: true }); }
     draw();
@@ -1812,12 +2030,12 @@
     g.fillStyle = "#000";
     for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (q.isDark(y, x)) g.fillRect((x + 1) * 8, (y + 1) * 8, 8, 8);
     let t = 0;
-    openSheet(() => [
-      h("div", { class: "panelhead" }, h("h2", { text: "添加设备" }), h("button", { class: "act", type: "button", "aria-label": "关闭", onclick: () => closeLayer() }, icon("x"))),
+    const me = openSheet(() => [
+      pageHead("添加设备"),
       h("div", { class: "qr" }, c),
       h("div", { class: "ask" }, h("p", { text: "用另一台设备的相机扫，或者在那台设备上打开中转站，点“扫码连接”。这个码就是钥匙，不要截图发给别人。两分钟后自动关掉。" }))
-    ], () => clearTimeout(t));
-    t = setTimeout(() => { if (sheetClosed) closeLayer(); }, 120000);
+    ], () => clearTimeout(t), { page: true });
+    t = setTimeout(() => closeTo(me.close), 120000);
   }
   async function scan() {
     let stream, stop = false, found = null;
@@ -1826,9 +2044,9 @@
     const video = h("video", { muted: true, playsInline: true, autoplay: true });
     video.srcObject = stream;
     openSheet(() => [
-      h("div", { class: "panelhead" }, h("h2", { text: "扫码连接" }), h("button", { class: "act", type: "button", "aria-label": "关闭", onclick: () => closeLayer() }, icon("x"))),
+      pageHead("扫码连接"),
       h("div", { class: "cam" }, video), h("div", { class: "ask" }, h("p", { text: "对准另一台设备上 设置 → 添加设备 里的二维码。" }))
-    ], () => { stop = true; stream.getTracks().forEach((t) => t.stop()); if (found) offer(found); });
+    ], () => { stop = true; stream.getTracks().forEach((t) => t.stop()); if (found) offer(found); }, { page: true });
     video.play().catch(() => {});
     let native = null;
     try { if (window.BarcodeDetector && (await BarcodeDetector.getSupportedFormats()).includes("qr_code")) native = new BarcodeDetector({ formats: ["qr_code"] }); } catch (e) { native = null; }
@@ -1866,7 +2084,7 @@
   // ================================================================ first connection
   function setupMsg(t, ok) { $("fMsg").textContent = t || ""; $("fMsg").classList.toggle("ok", !!ok); }
   function showSetup() {
-    $("app").hidden = true;
+    $("app").hidden = $("pane").hidden = true;
     $("setup").hidden = false;
     const m = /^([\w-]+)\.github\.io$/i.exec(location.hostname);
     if (!$("fOwner").value && m) $("fOwner").value = m[1];
@@ -1911,6 +2129,33 @@
     } finally { $("fGo").disabled = false; }
   }
 
+  // ================================================================ the window's shape
+  function reshape() {
+    expanded = false;
+    watch();
+    if ($("app").hidden) return;
+    frame();
+    draw();
+    fit();
+    refit();
+  }
+  slimMQ.addEventListener("change", reshape);
+  wideMQ.addEventListener("change", reshape);
+  let fitT = 0;
+  window.addEventListener("resize", () => { clearTimeout(fitT); fitT = setTimeout(refit, 250); });
+  // on a phone the box sits at the bottom: the list ends above it, and it rises with the keyboard
+  const rootStyle = document.documentElement.style;
+  if (window.ResizeObserver) new ResizeObserver(() => rootStyle.setProperty("--dock", $("dock").offsetHeight + "px")).observe($("dock"));
+  const vv = window.visualViewport;
+  if (vv) {
+    const lift = () => {
+      const gap = window.innerHeight - vv.height - vv.offsetTop;
+      rootStyle.setProperty("--kb", vv.scale < 1.02 && gap > 90 ? Math.round(gap) + "px" : "0px");
+    };
+    vv.addEventListener("resize", lift);
+    vv.addEventListener("scroll", lift);
+  }
+
   // ================================================================ start
   const channel = window.BroadcastChannel ? new BroadcastChannel("relay") : null;
   if (channel) channel.onmessage = (e) => { if (client && e.data && e.data.type === "state") client.restore().catch(() => {}); if (up && e.data && e.data.type === "queue") up.load(); };
@@ -1929,20 +2174,23 @@
       done: (list) => {
         list.forEach((q) => { if (q.note) texts.set(q.id, q.text); });
         const files = list.filter((q) => !q.note);
-        if (files.length && !up.items.some((q) => q.state !== "fail")) toast(files.length === 1 ? "已传好 " + short(files[0].name, 40) + "。" : "传好了。");
+        if (files.length && !up.busy() && document.body.classList.contains("viewing")) toast(files.length === 1 ? "已传好 " + short(files[0].name, 40) + "。" : "传好了。");
+        drawUp();
         keepAwake();
         draw();
       },
       stopped: needToken
     });
+    up.uid = await R.deviceId();
     $("setup").hidden = true;
-    $("app").hidden = false;
+    $("app").hidden = $("pane").hidden = false;
     try { input.value = localStorage.getItem("relay.draft") || ""; } catch (e) { /* fine */ }
     fit();
     draw();
     await up.load();
     draw();
-    if (up.items.length) up.kick();
+    readLive();
+    if (up.items.length) up.kick(); else setTimeout(() => { if (!up.busy()) up.hush(); }, 6000);
     if (ops.length) flushSoon(500);
     poll();
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});

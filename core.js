@@ -181,7 +181,10 @@
   //   big/<id>~<device>/<name>/0000 0001 …   a file over 10 MB, in pieces
   //   thumbs/<id>.txt                        small JPEG preview, base64
   //   pins/<id>                              pinned
+  //   live/<device id>~<device>              "I'm uploading something big", while it lasts
   //   relay.json                             settings shared by all devices
+  //   README.md CLAUDE.md claude/…           notes and a small tool for Claude; never shown, never wiped
+  const KEEP = /^(README\.md|CLAUDE\.md|claude\/.*)$/;
   function pathsFor(q) {
     const dir = q.id + (q.dev ? "~" + q.dev : "");
     if (q.note) return ["notes/" + dir + ".txt"];
@@ -189,7 +192,7 @@
     return q.parts.map((_, i) => "big/" + dir + "/" + q.name + "/" + String(i).padStart(4, "0"));
   }
   function parse(entries) {
-    const items = new Map(), thumbs = new Map(), pins = new Map();
+    const items = new Map(), thumbs = new Map(), pins = new Map(), live = [];
     let settings = null;
     const add = (id, dev, name, note) => {
       let it = items.get(id);
@@ -212,6 +215,8 @@
         thumbs.set(m[1], { sha: e.sha, size: e.size, path: e.path, b64: m[2] === "txt" });
       } else if ((m = /^pins\/(\d+-[a-z0-9]+)$/.exec(e.path))) {
         pins.set(m[1], e);
+      } else if ((m = /^live\/([a-z0-9]+)~(.*)$/.exec(e.path))) {
+        live.push({ uid: m[1], dev: m[2], sha: e.sha, size: e.size, path: e.path });
       } else if (e.path === SETTINGS) {
         settings = e;
       }
@@ -226,7 +231,7 @@
       list.push(it);
     }
     list.sort((a, b) => a.stamp - b.stamp || (a.id < b.id ? -1 : 1));
-    return { items: list, byId: items, thumbs, pins, settings };
+    return { items: list, byId: items, thumbs, pins, settings, live };
   }
 
   // ================================================================ downloaded content, by git name
@@ -539,9 +544,10 @@
       const known = changes.every((c) => c.remove || c.sha);
       const one = changes[0];
       // a single short text goes in one request instead of three
-      if (changes.length === 1 && one.content !== undefined && !st.entries.some((e) => e.path === one.path)) {
+      if (changes.length === 1 && one.content !== undefined) {
+        const old = st.entries.find((e) => e.path === one.path);
         const r = await this.signed("/contents/" + one.path.split("/").map(encodeURIComponent).join("/"), "PUT", {
-          message, content: b64Text(one.content), branch: this.cfg.branch
+          message, content: b64Text(one.content), branch: this.cfg.branch, sha: old ? old.sha : undefined
         });
         const parent = ((r.commit.parents || [])[0] || {}).sha;
         const tree = r.commit.tree.sha;
@@ -608,7 +614,8 @@
         const s = await this.settings(st);
         s.garbage = 0;
         s.squashed = Date.now();
-        return { tree: [{ path: SETTINGS, mode: "100644", type: "blob", content: JSON.stringify(s) }] };
+        return { tree: [{ path: SETTINGS, mode: "100644", type: "blob", content: JSON.stringify(s) }]
+          .concat(st.entries.filter((e) => KEEP.test(e.path)).map((e) => ({ path: e.path, mode: "100644", type: "blob", sha: e.sha }))) };
       });
     }
     // a clean-up on another device can swallow an upload that landed in the same instant: put it back
@@ -679,6 +686,12 @@
       this.stopped = null;                  // an error that needs the person (bad token…)
       this.running = null;
       this.committing = false;
+      this.batch = new Map();               // everything since the queue was last empty, for one overall bar
+      this.since = 0;
+      this.sent = 0;                        // bytes out so far, and how fast
+      this.rate = 0;
+      this.uid = "";
+      this.told = 0;                        // when the other devices last heard "I'm uploading"
     }
     changed() { if (this.h.changed) this.h.changed(); }
     poke() { const w = this.wakers; this.wakers = []; w.forEach((f) => f()); }
@@ -701,6 +714,7 @@
       await db.put("queue", plain);
     }
     add(list) {
+      if (!this.busy()) this.batch.clear();
       const made = list.map((o) => {
         const q = Uploader.record(o);
         if (!q.note) {
@@ -715,6 +729,71 @@
       this.changed();
       this.kick();
       return made;
+    }
+    busy(files) { return this.items.some((q) => q.state !== "fail" && !(files && q.note)); }
+    // one figure for the whole pile
+    sum() {
+      const here = new Map(this.items.map((q) => [q.id, q]));
+      for (const q of this.items) {
+        if (q.state === "fail" || this.batch.has(q.id)) continue;
+        if (![...this.batch.values()].some((b) => !b.done)) { this.batch.clear(); this.since = Date.now(); }
+        this.batch.set(q.id, { size: q.size, name: q.name, note: q.note, done: false });
+      }
+      const s = { n: 0, ready: 0, files: 0, size: 0, sent: 0, name: "", saving: true, p: 0, since: this.since };
+      let weight = 0, got = 0;
+      for (const [id, b] of this.batch) {
+        const q = here.get(id);
+        if (!b.done && (!q || q.state === "fail")) { this.batch.delete(id); continue; }
+        const w = Math.max(b.size, 200000), up = b.done ? 1 : this.progress(q);
+        s.n++;
+        if (b.done) s.ready++;
+        if (!b.note) { s.files++; s.size += b.size; s.sent += b.size * up; }
+        if (!b.done && !s.name) s.name = b.name;
+        if (!b.done && !b.note && up < 1) s.saving = false;
+        weight += w;
+        got += w * (b.done ? 1 : b.note ? (q.state === "commit" ? .6 : .2) : up * .95);
+      }
+      s.p = weight ? got / weight : 0;
+      s.left = this.rate && s.size > s.sent ? (s.size - s.sent) / this.rate : 0;      // seconds
+      return s;
+    }
+    meter() {
+      const now = Date.now(), m = this._m, dt = m ? now - m.at : 0;
+      if (m && dt < 500) return;
+      if (m && dt < 20000 && this.sent > m.sent) {
+        const v = ((this.sent - m.sent) / dt) * 1000;
+        this.rate = this.rate ? this.rate * .7 + v * .3 : v;
+      }
+      this._m = { at: now, sent: this.sent };
+    }
+
+    // ---- a word to the other devices while something big is on its way. Costs one request now and then.
+    livePaths(st) {
+      return st && this.uid ? st.entries.filter((e) => e.path.startsWith("live/" + this.uid + "~")).map((e) => e.path) : [];
+    }
+    async announce() {
+      if (this._telling || this.pause || this.stopped || !this.uid || !this.rate || !this.busy(true)) return;
+      const s = this.sum(), now = Date.now();
+      if (s.saving || now - s.since < 1500) return;
+      // the others work out the figure in between; sooner again if they must be getting it wrong
+      const t = this._last, off = t ? Math.abs(t.sent + (t.rate * (now - t.at)) / 1000 - s.sent) / s.size > .12 : false;
+      if (this.told ? now - this.told < (off ? 8000 : 25000) || s.left < 3 : s.left < 5) return;
+      this._telling = true;
+      try {
+        const dev = (this.items.find((q) => !q.note) || {}).dev || "";
+        const ok = await this.c.commit("relay: live", () => (this.items.some((q) => q.state !== "fail" && !q.note && !q._committing) ? [{
+          path: "live/" + this.uid + "~" + dev,
+          content: JSON.stringify({ n: s.files, name: s.name, size: s.size, sent: Math.round(s.sent), rate: Math.round(this.rate), at: now })
+        }] : []));
+        if (ok) { this.told = Date.now(); this._last = { sent: s.sent, rate: this.rate, at: now }; }
+      } catch (e) { /* only a courtesy */ } finally { this._telling = false; }
+    }
+    async hush() {                          // nothing is coming after all
+      if (!this.livePaths(this.c.state).length) return;
+      try {
+        await this.c.commit("relay: live", (view, st) => (this.busy(true) ? [] : this.livePaths(st).map((path) => ({ path, remove: true }))));
+        this.told = 0;
+      } catch (e) { /* the others stop believing it after a minute */ }
     }
     save(q) {
       q._saved = (q._saved || Promise.resolve()).then(() => (q._gone ? null : Uploader.store(q))).catch(() => {});
@@ -787,6 +866,8 @@
     run() {
       return withLock("relay-upload", async () => {
         await this.load();
+        if (!this.uid) this.uid = await deviceId();
+        const tell = setInterval(() => this.announce(), 1000);
         for (;;) {
           if (this.stopped) break;
           if (!this.items.some((q) => q.state !== "fail") && !this.committing) break;
@@ -802,7 +883,9 @@
           this.startCommit();
           await this.tick();
         }
+        clearInterval(tell);
         while (this.flight.size || this.committing) await this.tick();
+        if (!this.busy(true)) await this.hush();
       });
     }
     async file(q) {
@@ -840,6 +923,7 @@
     }
     async part(q, i) {
       const key = q.id + ":" + i, f = { loaded: 0 };
+      if (!this.flight.size) this._m = { at: Date.now(), sent: this.sent };
       this.flight.set(key, f);
       this.changed();
       try {
@@ -850,7 +934,13 @@
         try { bytes = new Uint8Array(await slice.arrayBuffer()); } catch (e) { throw fail("read"); }
         const want = await gitSha(bytes);
         if (f.gone) throw fail("abort");
-        const sha = await this.c.postBlob(bytes, (r) => { f.loaded = r * bytes.length; this.changed(); }, f);
+        const sha = await this.c.postBlob(bytes, (r) => {
+          const n = r * bytes.length;
+          this.sent += Math.max(0, n - f.loaded);
+          f.loaded = n;
+          this.meter();
+          this.changed();
+        }, f);
         if (want && sha !== want) throw fail("server");
         q.parts[i] = sha;
         q.tries = 0;
@@ -891,11 +981,15 @@
         try {
           const kept = new Map(ready.map((q) => [q.id, changesOf(q)]));
           if (this.h.sending) this.h.sending(ready);
-          await this.c.commit("relay: add " + ready.length, (view) => {
+          await this.c.commit("relay: add " + ready.length, (view, st) => {
             const out = [];
             for (const [id, ch] of kept) if (!view.byId.has(id)) out.push(...ch.map((c) => Object.assign({}, c)));
+            if (!this.items.some((q) => q.state !== "fail" && !q.note && !kept.has(q.id))) {
+              for (const path of this.livePaths(st)) { out.push({ path, remove: true }); this.told = 0; }
+            }
             return out;
           });
+          for (const q of ready) { const b = this.batch.get(q.id); if (b) b.done = true; }
           for (const [id, ch] of kept) this.c.recent.set(id, { at: Date.now(), changes: ch, commit: this.c.state.commit });
           for (const q of ready) if (q.note) cache.put((kept.get(q.id)[0].sha) || (await gitSha(enc.encode(q.text))), new Blob([q.text]));
           for (const q of ready) if (q.thumb) cache.put(await gitSha(enc.encode(q.thumb)), new Blob([q.thumb]));
@@ -936,6 +1030,13 @@
     }
   }
 
+  // a name for this device that stays the same when its label changes
+  async function deviceId() {
+    let u = await db.get("kv", "uid").catch(() => null);
+    if (!u) { u = Math.random().toString(36).slice(2, 9).padEnd(7, "0"); await db.put("kv", u, "uid").catch(() => {}); }
+    return u;
+  }
+
   // ================================================================ set up from what is stored on this device
   async function open() {
     const cfg = await db.get("kv", "cfg").catch(() => null);
@@ -947,6 +1048,6 @@
 
   root.Relay = {
     PART, MAX_FILE, SETTINGS, SQUASH, WIPE, KINDS, db, cache, withLock, sleep, fail, gitSha, b64Blob, newId,
-    extOf, kindOf, mimeOf, cleanName, cleanDevice, pathsFor, parse, Client, Uploader, open
+    extOf, kindOf, mimeOf, cleanName, cleanDevice, pathsFor, parse, Client, Uploader, deviceId, open
   };
 })(self);
