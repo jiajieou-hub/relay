@@ -1,6 +1,6 @@
 /* 中转站 service worker: instant start, offline, receiving shares, finishing uploads, playing big videos in pieces */
 "use strict";
-const VERSION = "2.2.1";
+const VERSION = "2.2.2";
 importScripts("core.js");
 
 const SHELL_CACHE = "relay-shell-" + VERSION, LIB_CACHE = "relay-lib-1", FONT_CACHE = "relay-fonts-1", FIT_CACHE = "relay-fit-1";

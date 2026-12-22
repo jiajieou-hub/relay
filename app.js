@@ -2,7 +2,7 @@
 (function () {
   "use strict";
   const R = window.Relay, { db, cache } = R;
-  const VERSION = "2.2.1";
+  const VERSION = "2.2.2";
   const UNDO = 5000;
   const TEXT_PEEK = 64 * 1024, NOTE_MAX = 200 * 1024;
   const MAX_PIXELS = 16e6;
@@ -767,10 +767,13 @@
           q.state === "commit" ? null : act("x", q.state === "fail" ? "移除" : "取消", () => up.cancel(r.id))
         ].filter(Boolean));
       } else {
+        // the system's share sheet, one tap away on phones and tablets whose browser can hand files to it
+        const canCopyHere = canCopy(it) && !(brief && it.kind === "pdf"), share = canShareFiles && !finePointer && !isApple && !it.note;
         r.acts.replaceChildren(...[
-          canCopy(it) && !(brief && it.kind === "pdf") ? act("copy", it.kind === "pdf" ? "复制文字" : "复制", (b) => copyOne(get(), b)) : null,
+          canCopyHere ? act("copy", it.kind === "pdf" ? "复制文字" : "复制", (b) => copyOne(get(), b)) : null,
           !brief && (it.kind === "video" || it.kind === "audio") ? act("play", "播放", () => openViewer(r.id)) : null,
-          it.note ? null : act("down", isApple ? "保存" : "下载", (b) => saveItems([get()], b)),
+          share ? act("share", "分享", (b) => shareItems([get()], b)) : null,
+          it.note || (brief && share && canCopyHere) ? null : act("down", isApple ? "保存" : "下载", (b) => saveItems([get()], b)),
           brief ? act("more", "更多", (b) => { const x = b.getBoundingClientRect(); openMenu(r.id, x.right - 200, x.bottom + 4); })
             : act("trash", "删除", () => removeItems([get()].filter(Boolean)), "del")
         ].filter(Boolean));
@@ -1039,7 +1042,7 @@
       } }, icon(ic), label)));
     if (!finePointer) {
       const say = canLift(it) ? "按住这张图，可以直接拖到别的 App 或系统的中转站。" + (heavy(it) ? "它超过 10MB，鸿蒙拖不动，拖出去的会是压小一点的 JPG；要原图请点下载。" : "") : it.note || it.kind === "text" ? "按住它，可以把文字直接拖到别的 App。"
-        : isHarmony ? "鸿蒙的网页只能拖出图片和文字。这个文件先点下载，再打开“文件管理”，从那里拖进系统的中转站。" : "";
+        : isHarmony && !canShareFiles ? "鸿蒙的网页拖不出这种文件，也拉不起系统的分享。先点下载，再到浏览器的“下载管理”或“文件管理”里点它的分享。" : "";
       if (say) menu.append(h("p", { class: "mhint", text: say }));
     }
     const low = narrow();
@@ -2116,8 +2119,8 @@
       })) : null,
       installed ? null : opt(isHarmony ? "放到桌面" : "装成应用", installEvent ? "有自己的图标和窗口。" + (isDroid ? "装好后，其他 App 的分享菜单里会多出“中转站”。" : "") : isApple ? "在 Safari 里点分享按钮，选“添加到主屏幕”。装好后要再连接一次。" : isHarmony ? "点浏览器右下角的四个点，选“添加至桌面”，以后点图标就能打开。" : "在浏览器菜单里找“安装应用”或“添加到主屏幕”，以后点图标就能打开。",
         installEvent ? h("button", { class: "btn", type: "button", text: "安装", onclick: async () => { const e = installEvent; installEvent = null; await closeLayer(); e.prompt(); } }) : null),
-      isHarmony || isDroid ? opt("从别的 App 分享过来", isHarmony ? "装一个小应用到“卓易通”，之后在别的 App 里点分享，选它就直接传到这里。" : "装一个小应用，之后在别的 App 里点分享，选它就直接传到这里。",
-      h("button", { class: "btn", type: "button", text: "怎么装", onclick: showShareApp })) : null,
+      isHarmony ? opt("从别的 App 传过来", "在那个 App 里点分享，选系统的“中转站”，再回到这个网页，把它从中转站里拖进来。")
+        : isDroid ? opt("从别的 App 分享过来", "装一个小应用，之后在别的 App 里点分享，选它就直接传到这里。", h("button", { class: "btn", type: "button", text: "怎么装", onclick: showShareApp })) : null,
     group("空间"),
       opt("自动清理", "对所有设备生效，置顶的不会清。", days),
       opt("已用空间", "现在 " + v.items.length + " 个，" + fmtSize(total) + "。删掉的还留着约 " + fmtSize(shared.garbage || 0) + "，会定期自动清掉，也可以现在就清。",
@@ -2197,7 +2200,7 @@
       pageHead("从别的 App 分享过来"),
       h("ol", { class: "steps" },
         li("下载安装包", "不到 100 KB。浏览器要是问用什么打开，选保存。", h("a", { class: "btn", href: "app/relay-share.apk", download: "relay-share.apk", text: "下载 relay-share.apk" })),
-        li("安装", isHarmony ? "打开“文件管理”，在下载里找到 relay-share.apk，点它，用“卓易通”打开并安装。点了没反应，就给它改个名字再点。" : "点下载好的 relay-share.apk 安装。系统会提示来源未知，这是你自己的应用，允许就行。"),
+        li("安装", "点下载好的 relay-share.apk 安装。系统会提示来源未知，这是你自己的应用，允许就行。"),
         li("连接", "点下面的按钮复制连接码，打开刚装的“传到中转站”，点“粘贴连接码”。", copy)),
       h("p", { class: "vnote", text: "以后在图库、文件管理或别的 App 里点分享，选“传到中转站”，传完它会自己关掉。它只会把东西发到你自己的 GitHub 仓库。" })
     ], null, { page: true });
