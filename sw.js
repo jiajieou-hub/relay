@@ -1,9 +1,9 @@
 /* 中转站 service worker: instant start, offline, receiving shares, finishing uploads, playing big videos in pieces */
 "use strict";
-const VERSION = "2.2.0";
+const VERSION = "2.2.1";
 importScripts("core.js");
 
-const SHELL_CACHE = "relay-shell-" + VERSION, LIB_CACHE = "relay-lib-1", FONT_CACHE = "relay-fonts-1";
+const SHELL_CACHE = "relay-shell-" + VERSION, LIB_CACHE = "relay-lib-1", FONT_CACHE = "relay-fonts-1", FIT_CACHE = "relay-fit-1";
 const SHELL = ["./", "app.css", "core.js", "app.js", "manifest.webmanifest", "icon-192.png", "icon-512.png", "icon-mask.png", "apple-touch-icon.png"];
 const LIBS = ["lib/pdf.js", "lib/pdf.worker.js", "lib/cmaps.bin", "lib/jszip.js", "lib/qrcode.js", "lib/jsqr.js"];
 const HOME = new URL("./", self.registration.scope);
@@ -23,7 +23,7 @@ self.addEventListener("install", (e) => {
 self.addEventListener("activate", (e) => {
   e.waitUntil((async () => {
     for (const k of await caches.keys()) {
-      if (k.startsWith("relay-") && ![SHELL_CACHE, LIB_CACHE, FONT_CACHE].includes(k)) await caches.delete(k);
+      if (k.startsWith("relay-") && ![SHELL_CACHE, LIB_CACHE, FONT_CACHE, FIT_CACHE].includes(k)) await caches.delete(k);
     }
     await self.clients.claim();
   })());
@@ -48,6 +48,10 @@ self.addEventListener("fetch", (e) => {
     const rel = url.pathname.slice(HOME.pathname.length);
     if (req.method === "POST" && rel === "share") { e.respondWith(receiveShare(e, req)); return; }
     if (req.method !== "GET") return;
+    if (/^pic\/[^/]+\/fit\//.test(rel)) {      // a lighter copy of a heavy picture, made by the page
+      e.respondWith(caches.open(FIT_CACHE).then((c) => c.match(req.url)).then((hit) => hit || new Response("", { status: 404 })));
+      return;
+    }
     if (rel.startsWith("pic/")) { e.respondWith(picture(rel.split("/")[1])); return; }
     if (rel.startsWith("stream/")) { e.respondWith(stream(req, rel.split("/")[1])); return; }
     if (req.mode === "navigate") { e.respondWith(fromCache(SHELL_CACHE, here("./"), req)); return; }

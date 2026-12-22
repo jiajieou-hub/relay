@@ -2,7 +2,7 @@
 (function () {
   "use strict";
   const R = window.Relay, { db, cache } = R;
-  const VERSION = "2.2.0";
+  const VERSION = "2.2.1";
   const UNDO = 5000;
   const TEXT_PEEK = 64 * 1024, NOTE_MAX = 200 * 1024;
   const MAX_PIXELS = 16e6;
@@ -1038,8 +1038,8 @@
         else { go(); closeLayer(); }
       } }, icon(ic), label)));
     if (!finePointer) {
-      const say = canLift(it) ? "按住这张图，可以直接拖到别的 App 或系统的中转站。" : it.note || it.kind === "text" ? "按住它，可以把文字直接拖到别的 App。"
-        : isHarmony ? "鸿蒙的网页只能拖出图片和文字。这个文件先下载，再从“文件管理”里拖。" : "";
+      const say = canLift(it) ? "按住这张图，可以直接拖到别的 App 或系统的中转站。" + (heavy(it) ? "它超过 10MB，鸿蒙拖不动，拖出去的会是压小一点的 JPG；要原图请点下载。" : "") : it.note || it.kind === "text" ? "按住它，可以把文字直接拖到别的 App。"
+        : isHarmony ? "鸿蒙的网页只能拖出图片和文字。这个文件先点下载，再打开“文件管理”，从那里拖进系统的中转站。" : "";
       if (say) menu.append(h("p", { class: "mhint", text: say }));
     }
     const low = narrow();
@@ -1372,15 +1372,20 @@
   // Holding something draggable starts a system drag on HarmonyOS, Android and iPad. What a web page can hand over
   // that way is a picture (as a real file) or text, nothing else. The picture has to be the <img> under the finger,
   // so every picture row gets an invisible copy of the original lying over it.
+  // HarmonyOS never writes a dragged picture of more than 10 MB, yet still hands the other app a link to it: it
+  // arrives broken. So a heavier one goes out as a JPG that fits.
   const GRABS = 30, held = [];              // rows that carry their original, oldest first
-  const canLift = (it) => it.kind === "image" && !it.broken && it.size < 30e6 && !["heic", "heif"].includes(R.extOf(it.name));
+  const DRAG_MAX = isHarmony ? 10e6 : Infinity, FITS = "relay-fit-1";
+  const heavy = (it) => it.size > DRAG_MAX;
+  const canLift = (it) => it.kind === "image" && !it.broken && it.size < (isHarmony ? 60e6 : 30e6) && !["heic", "heif"].includes(R.extOf(it.name))
+    && !(heavy(it) && ["gif", "svg"].includes(R.extOf(it.name)));
   const holdable = (r) => {
     const it = view().byId.get(r.id);
     if (!it) return false;
     if (canLift(it)) {
       if (!(r.grab && r.grab._ready)) {
-        toast("正在取原图…", { stay: true });
-        lift(r, it).then((ok) => toast(ok ? "原图好了，再按住就能拖走。" : "原图没取到，检查网络再试。", { err: !ok }));
+        toast(heavy(it) ? "这张超过 10MB，正在压一份能拖的…" : "正在取原图…", { stay: true });
+        lift(r, it).then((ok) => toast(ok ? "好了，再按住就能拖走。" : "这张图没准备好，检查网络再试。", { err: !ok }));
       }
       return true;
     }
@@ -1388,7 +1393,35 @@
   };
   async function original(it) {              // where the browser can load it from, under its real name if possible
     const blob = await client.getFile(it), sw = navigator.serviceWorker;
+    if (heavy(it)) return fitted(it, blob);
     return sw && sw.controller ? "pic/" + it.id + "/" + encodeURIComponent(it.name) : URL.createObjectURL(blob);
+  }
+  async function dropFits(which) {           // the copies kept on this device: all of them, or the ones asked for
+    try {
+      if (!which) { await caches.delete(FITS); return; }
+      const box = await caches.open(FITS), all = await box.keys();
+      for (const [i, k] of all.entries()) if (which(k.url.split("/pic/")[1].split("/")[0], i, all.length)) await box.delete(k);
+    } catch (e) { /* no cache here */ }
+  }
+  async function fitted(it, blob) {
+    const name = it.name.replace(/\.[^.]*$/, "") + ".jpg", path = "pic/" + it.id + "/fit/" + encodeURIComponent(name), sw = navigator.serviceWorker;
+    const box = window.caches && sw && sw.controller ? await caches.open(FITS) : null;
+    if (box && await box.match(path)) return path;
+    const pic = await decode(blob);
+    let out = null, c = null, at = 0;
+    try {
+      for (const [k, q] of [[1, .92], [1, .85], [.8, .85], [.6, .85], [.4, .8]]) {
+        if (k !== at) { if (c) c.width = 0; c = canvasOf(pic, pic.w * k, pic.h * k); at = k; }
+        out = await toBlob(c, "image/jpeg", q).catch(() => null);
+        if (out && out.size <= DRAG_MAX) break;
+        out = null;
+      }
+    } finally { pic.free(); if (c) c.width = 0; }
+    if (!out) throw new Error("fit");
+    if (!box) return URL.createObjectURL(out);
+    await dropFits((id, i, n) => !view().byId.has(id) || i < n - 5);
+    await box.put(path, new Response(out, { headers: { "Content-Type": "image/jpeg", "Cache-Control": "private, max-age=31536000, immutable", "Content-Disposition": "inline; filename*=UTF-8''" + encodeURIComponent(name).replace(/['()*!]/g, (x) => "%" + x.charCodeAt(0).toString(16).toUpperCase()) } }));
+    return path;
   }
   function letGo(r) {
     if (!r.grab) return;
@@ -1842,7 +1875,7 @@
     try {
       let url = blobUrl(await fetchItem(it));
       if (!finePointer && canLift(it)) {
-        url = await original(it);
+        if (!heavy(it)) url = await original(it);
         if (url.startsWith("blob:")) vUrls.push(url);
         stage.addEventListener("dragstart", (e) => { if (img._ghost) asFile(e, img); else e.preventDefault(); });
       }
@@ -1853,7 +1886,17 @@
       if (seq !== vSeq) return;
       img.src = url;
       img.classList.remove("soft");
-      if (!finePointer && canLift(it)) img._ghost = ghostOf(smallOf(r) || full);
+      const ghost = () => { img._ghost = ghostOf(smallOf(r) || full); };
+      if (!finePointer && canLift(it)) {
+        if (!heavy(it)) ghost();
+        else original(it).then(async (u) => {
+          if (u.startsWith("blob:")) vUrls.push(u);
+          const light = new Image();
+          light.src = u;
+          await light.decode();
+          if (seq === vSeq) { img.src = u; ghost(); }
+        }).catch(() => {});
+      }
       const ids = order(), i = ids.indexOf(it.id);          // have the neighbours ready
       for (const n of [ids[i + 1], ids[i - 1]]) { const x = n && view().byId.get(n); if (x && x.kind === "image" && x.size < 12e6) client.getFile(x).catch(() => {}); }
     } catch (e) { if (seq === vSeq) broke(e); }
@@ -2083,7 +2126,7 @@
           b.disabled = true;
           try { await client.squash(); again(); toast("清好了。GitHub 那边的空间会过一阵子才真正释放。", { ms: 4500 }); } catch (err) { b.disabled = false; toast("没清成，" + say(err) + "。", { err: true }); }
         } }), h("button", { class: "btn", type: "button", text: "全部删除", onclick: wipeAll })),
-      opt("本机缓存", "看过、下过的文件在这台设备上留了一份，再打开就不用等。现在 " + fmtSize(cacheSize) + "。", h("button", { class: "btn", type: "button", text: "清空", disabled: !cacheSize, onclick: async (e) => { e.currentTarget.disabled = true; await db.clear("blobs"); await db.clear("meta"); again(); toast("已清空本机缓存。"); } })),
+      opt("本机缓存", "看过、下过的文件在这台设备上留了一份，再打开就不用等。现在 " + fmtSize(cacheSize) + "。", h("button", { class: "btn", type: "button", text: "清空", disabled: !cacheSize, onclick: async (e) => { e.currentTarget.disabled = true; await db.clear("blobs"); await db.clear("meta"); await dropFits(); again(); toast("已清空本机缓存。"); } })),
       group("账号"),
       opt("GitHub 仓库", repo.owner + "/" + repo.repo + "  ·  网页版本 " + VERSION),
       opt("换令牌", "令牌过期或弄丢时用。", h("button", { class: "btn", type: "button", text: "换令牌", onclick: changeToken })),
@@ -2113,6 +2156,7 @@
     clearTimeout(pollTimer);
     client = null;
     for (const s of ["kv", "queue", "qfiles", "blobs", "meta"]) await db.clear(s).catch(() => {});
+    await dropFits();
     try { localStorage.removeItem("relay.draft"); } catch (e) { /* fine */ }
     location.replace(location.pathname);
   }
