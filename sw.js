@@ -1,6 +1,6 @@
 /* 中转站 service worker: instant start, offline, receiving shares, finishing uploads, playing big videos in pieces */
 "use strict";
-const VERSION = "2.1.0";
+const VERSION = "2.2.0";
 importScripts("core.js");
 
 const SHELL_CACHE = "relay-shell-" + VERSION, LIB_CACHE = "relay-lib-1", FONT_CACHE = "relay-fonts-1";
@@ -48,6 +48,7 @@ self.addEventListener("fetch", (e) => {
     const rel = url.pathname.slice(HOME.pathname.length);
     if (req.method === "POST" && rel === "share") { e.respondWith(receiveShare(e, req)); return; }
     if (req.method !== "GET") return;
+    if (rel.startsWith("pic/")) { e.respondWith(picture(rel.split("/")[1])); return; }
     if (rel.startsWith("stream/")) { e.respondWith(stream(req, rel.split("/")[1])); return; }
     if (req.mode === "navigate") { e.respondWith(fromCache(SHELL_CACHE, here("./"), req)); return; }
     if (LIBS.includes(rel)) { e.respondWith(keep(LIB_CACHE, req)); return; }
@@ -126,15 +127,31 @@ async function smallThumb(q, file) {
 
 // ---- big videos: answer the player's "give me bytes 40–50 MB" with just the piece that holds them
 let streamClient = null;
+async function find(id) {
+  if (!streamClient) streamClient = await Relay.open();
+  if (!streamClient) return null;
+  const look = () => Relay.parse((streamClient.state || { entries: [] }).entries).byId.get(id);
+  return look() || (await streamClient.restore(), look()) || null;
+}
+// a picture under its own name, so that dragging it out of the page gives the original file, properly named
+async function picture(id) {
+  try {
+    const it = await find(id);
+    if (!it) return new Response("", { status: 404 });
+    return new Response(await streamClient.getFile(it), {
+      headers: {
+        "Content-Type": Relay.mimeOf(it.name), "Cache-Control": "private, max-age=31536000, immutable",
+        "Content-Disposition": "inline; filename*=UTF-8''" + encodeURIComponent(it.name).replace(/['()*!]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase())
+      }
+    });
+  } catch (err) {
+    streamClient = null;
+    return new Response("", { status: 502 });
+  }
+}
 async function stream(req, id) {
   try {
-    if (!streamClient) streamClient = await Relay.open();
-    if (!streamClient) return new Response("", { status: 401 });
-    let it = Relay.parse((streamClient.state || { entries: [] }).entries).byId.get(id);
-    if (!it) {
-      await streamClient.restore();
-      it = Relay.parse((streamClient.state || { entries: [] }).entries).byId.get(id);
-    }
+    const it = await find(id);
     if (!it) return new Response("", { status: 404 });
     const total = it.parts.reduce((a, p) => a + p.size, 0);
     const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.get("range") || "");

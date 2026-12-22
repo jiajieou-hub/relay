@@ -2,7 +2,7 @@
 (function () {
   "use strict";
   const R = window.Relay, { db, cache } = R;
-  const VERSION = "2.1.0";
+  const VERSION = "2.2.0";
   const UNDO = 5000;
   const TEXT_PEEK = 64 * 1024, NOTE_MAX = 200 * 1024;
   const MAX_PIXELS = 16e6;
@@ -13,7 +13,9 @@
   const sleep = R.sleep;
   const pad = (n) => String(n).padStart(2, "0");
   const finePointer = !!(window.matchMedia && matchMedia("(hover: hover) and (pointer: fine)").matches);
+  const isHarmony = /OpenHarmony|HarmonyOS|ArkWeb/i.test(navigator.userAgent), isDroid = /Android/i.test(navigator.userAgent);
   const isApple = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+  if (!finePointer) document.body.classList.add("touch");
   const canClip = !!(navigator.clipboard && navigator.clipboard.write && window.ClipboardItem);
   const canShareFiles = (() => {
     try { return !!(navigator.canShare && navigator.canShare({ files: [new File(["a"], "a.txt", { type: "text/plain" })] })); } catch (e) { return false; }
@@ -545,12 +547,16 @@
     r.li.addEventListener("contextmenu", (e) => {
       if (e.target.closest("a") || r.pending || selecting) return;
       e.preventDefault();
+      if (!finePointer && holdable(r)) return;                // a finger resting here picks the thing up instead
       openMenu(r.id, e.clientX, e.clientY);
     });
     if (finePointer) {
       r.li.addEventListener("pointerenter", () => readyDrag(r.id));
       r.li.addEventListener("dragstart", (e) => dragOut(e, r));
       r.li.addEventListener("dragend", () => { draggingOut = false; });
+    } else {
+      r.li.addEventListener("pointerdown", () => { const it = view().byId.get(r.id); if (it && !selecting) lift(r, it); }, { passive: true });
+      r.li.addEventListener("dragstart", (e) => pickUp(e, r));
     }
     return r;
   }
@@ -774,7 +780,11 @@
     const local = thumbsHere.get(it.id) || (q && q.thumb ? "data:image/jpeg;base64," + q.thumb : null);
     if (local && r.thumb) setThumb(r, local);
     if (q && it.note && !r.said) { r.said = true; texts.set(it.id, q.text); showText(r, q.text); }
-    if (!q && !r.asked) { r.asked = true; whenSeen(r.li, () => fillRow(r)); }
+    if (!q && !r.asked) { r.asked = true; whenSeen(r.li, () => { fillRow(r); liftSoon(r); }); }
+    if (!finePointer && !q) {
+      r.li.draggable = !!(it.note || (it.kind === "text" && it.size <= TEXT_PEEK));
+      if (r.grab && r.grab._name !== it.name) letGo(r);
+    }
     updateSub(r, it);
   }
   function updateSub(r, it) {
@@ -1027,6 +1037,11 @@
         if (after === "after") closeLayer().then(go);
         else { go(); closeLayer(); }
       } }, icon(ic), label)));
+    if (!finePointer) {
+      const say = canLift(it) ? "按住这张图，可以直接拖到别的 App 或系统的中转站。" : it.note || it.kind === "text" ? "按住它，可以把文字直接拖到别的 App。"
+        : isHarmony ? "鸿蒙的网页只能拖出图片和文字。这个文件先下载，再从“文件管理”里拖。" : "";
+      if (say) menu.append(h("p", { class: "mhint", text: say }));
+    }
     const low = narrow();
     if (low) menu.append(h("button", { class: "stop", type: "button", onclick: () => closeLayer() }, "取消"));
     menuwrap.classList.toggle("low", low);
@@ -1351,6 +1366,109 @@
     try { e.dataTransfer.items.add(p.file); } catch (err) { /* not everywhere */ }
     e.dataTransfer.effectAllowed = "copy";
     e.dataTransfer.setDragImage(r.thumb, 28, 28);
+  }
+
+  // ================================================================ picking things up with a finger
+  // Holding something draggable starts a system drag on HarmonyOS, Android and iPad. What a web page can hand over
+  // that way is a picture (as a real file) or text, nothing else. The picture has to be the <img> under the finger,
+  // so every picture row gets an invisible copy of the original lying over it.
+  const GRABS = 30, held = [];              // rows that carry their original, oldest first
+  const canLift = (it) => it.kind === "image" && !it.broken && it.size < 30e6 && !["heic", "heif"].includes(R.extOf(it.name));
+  const holdable = (r) => {
+    const it = view().byId.get(r.id);
+    if (!it) return false;
+    if (canLift(it)) {
+      if (!(r.grab && r.grab._ready)) {
+        toast("正在取原图…", { stay: true });
+        lift(r, it).then((ok) => toast(ok ? "原图好了，再按住就能拖走。" : "原图没取到，检查网络再试。", { err: !ok }));
+      }
+      return true;
+    }
+    return r.li.draggable && texts.has(it.id);
+  };
+  async function original(it) {              // where the browser can load it from, under its real name if possible
+    const blob = await client.getFile(it), sw = navigator.serviceWorker;
+    return sw && sw.controller ? "pic/" + it.id + "/" + encodeURIComponent(it.name) : URL.createObjectURL(blob);
+  }
+  function letGo(r) {
+    if (!r.grab) return;
+    if (r.grab.src.startsWith("blob:")) URL.revokeObjectURL(r.grab.src);
+    r.grab.remove();
+    r.grab = r.lifting = null;
+    const i = held.indexOf(r);
+    if (i >= 0) held.splice(i, 1);
+  }
+  function lift(r, it) {
+    if (!canLift(it)) return Promise.resolve(false);
+    if (!r.lifting) {
+      const img = r.grab = h("img", { class: "grab", alt: "", "aria-hidden": "true" });
+      img._name = it.name;
+      r.lifting = (async () => {
+        try {
+          const url = await original(it);
+          await new Promise((ok, no) => { img.onload = ok; img.onerror = no; img.src = url; });   // loaded, not decoded: it is never painted
+          img._ghost = ghostOf(smallOf(r) || img);
+          img._ready = true;
+          if (r.grab !== img) return false;
+          r.li.append(img);
+          held.push(r);
+          while (held.length > GRABS) letGo(held[0]);
+          return true;
+        } catch (e) { if (r.grab === img) r.grab = r.lifting = null; return false; }
+      })();
+    }
+    return r.lifting;
+  }
+  const smallOf = (r) => { const s = r && r.thumb && r.thumb.querySelector("img"); return s && s.complete && s.naturalWidth ? s : null; };
+  // what follows the finger: the picture, small, with round corners
+  function ghostOf(img) {
+    const k = Math.min(1, 200 / Math.max(img.naturalWidth, img.naturalHeight, 1)), c = h("canvas"), g = c.getContext("2d");
+    const w = c.width = Math.max(24, Math.round(img.naturalWidth * k)), hh = c.height = Math.max(24, Math.round(img.naturalHeight * k));
+    if (g.roundRect) { g.roundRect(0, 0, w, hh, 14); g.clip(); }
+    g.drawImage(img, 0, 0, w, hh);
+    const o = new Image();
+    o.src = c.toDataURL("image/png");
+    return o;
+  }
+  // originals of the pictures in view are fetched ahead, one by one, unless data is being saved
+  let liftQueue = [], liftBusy = false;
+  function liftSoon(r) {
+    const c = navigator.connection;
+    if (finePointer || (c && (c.saveData || c.type === "cellular"))) return;
+    liftQueue.push(r);
+    if (!liftBusy) { liftBusy = true; setTimeout(liftNext, 900); }
+  }
+  async function liftNext() {
+    const r = document.hidden || (up && up.busy()) ? null : liftQueue.shift();
+    const it = r && r.li.isConnected && view().byId.get(r.id);
+    if (it && it.size < 12e6 && held.length < GRABS) await lift(r, it);
+    if (liftQueue.length) setTimeout(liftNext, r ? 60 : 1500); else liftBusy = false;
+  }
+  let outT = 0;
+  function outgoing() {                      // our own drag must not come back in as an upload
+    draggingOut = true;
+    clearTimeout(outT);
+    outT = setTimeout(() => { draggingOut = false; }, 20000);      // in case the end of it is never reported
+  }
+  if (!finePointer) for (const ev of ["pointerdown", "dragend"]) window.addEventListener(ev, () => { draggingOut = false; }, true);
+  function asFile(e, img) {                  // leave only the file: a link to it would be no use to another app
+    const d = e.dataTransfer, g = img._ghost;
+    d.clearData("text/html");
+    d.clearData("text/uri-list");
+    d.effectAllowed = "copy";
+    if (g && g.complete && g.naturalWidth) d.setDragImage(g, g.naturalWidth / 2, g.naturalHeight / 2);
+    outgoing();
+  }
+  function pickUp(e, r) {
+    const it = view().byId.get(r.id);
+    if (!it || selecting) { e.preventDefault(); return; }
+    if (r.grab && e.target === r.grab) { asFile(e, r.grab); return; }
+    if (e.target.closest && e.target.closest("a")) { outgoing(); return; }
+    const t = texts.get(it.id);
+    if (!r.li.draggable || !t) { e.preventDefault(); return; }
+    e.dataTransfer.setData("text/plain", t);
+    e.dataTransfer.effectAllowed = "copy";
+    outgoing();
   }
 
   // ================================================================ PDF
@@ -1715,14 +1833,19 @@
     info("这种文件不能在网页里打开。\n点“" + (isApple ? "保存" : "下载") + "”拿到原文件。");
   }
   async function showPicture(it, seq, broke) {
-    const img = h("img", { alt: it.name, draggable: "false", class: "soft" });
+    const img = h("img", { alt: it.name, draggable: finePointer ? "false" : null, class: "soft" });
     const stage = h("div", { class: "stage" }, img);
     vBody.replaceChildren(stage);
     zoomable(stage, img);
     const r = rows.get(it.id), small = r && r.thumb && r.thumb.querySelector("img");
     if (small) img.src = small.src;
     try {
-      const url = blobUrl(await fetchItem(it));
+      let url = blobUrl(await fetchItem(it));
+      if (!finePointer && canLift(it)) {
+        url = await original(it);
+        if (url.startsWith("blob:")) vUrls.push(url);
+        stage.addEventListener("dragstart", (e) => { if (img._ghost) asFile(e, img); else e.preventDefault(); });
+      }
       if (seq !== vSeq) return;
       const full = new Image();
       full.src = url;
@@ -1730,6 +1853,7 @@
       if (seq !== vSeq) return;
       img.src = url;
       img.classList.remove("soft");
+      if (!finePointer && canLift(it)) img._ghost = ghostOf(smallOf(r) || full);
       const ids = order(), i = ids.indexOf(it.id);          // have the neighbours ready
       for (const n of [ids[i + 1], ids[i - 1]]) { const x = n && view().byId.get(n); if (x && x.kind === "image" && x.size < 12e6) client.getFile(x).catch(() => {}); }
     } catch (e) { if (seq === vSeq) broke(e); }
@@ -1908,7 +2032,7 @@
     const [cacheSize, notify, repo] = [await cache.size(), await db.get("kv", "notify").catch(() => false), client.cfg];
     await readShared();
     const v = view(), total = v.items.reduce((a, it) => a + it.size, 0);
-    const name = h("input", { type: "text", value: device, maxlength: 12, "aria-label": "这台设备的名字" });
+    const name = h("input", { type: "text", value: device, maxlength: 24, "aria-label": "这台设备的名字" });
     name.value = device;
     name.addEventListener("change", () => { device = R.cleanDevice(name.value) || guessDevice(); name.value = device; db.put("kv", device, "device"); draw(); });
     const days = h("select", { "aria-label": "自动清理" }, [[0, "不清理"], [3, "3 天前的"], [7, "7 天前的"], [30, "30 天前的"], [90, "90 天前的"]].map(([d, t]) => {
@@ -1947,9 +2071,11 @@
         await db.put("kv", on, "notify");
         return on;
       })) : null,
-      installed ? null : opt("装成应用", installEvent ? "有自己的图标和窗口。安卓的 Chrome 装好后，其他 App 的分享菜单里会多出“中转站”。" : isApple ? "在 Safari 里点分享按钮，选“添加到主屏幕”。装好后要再连接一次。" : "在浏览器菜单里找“安装应用”“添加到桌面”或“添加到主屏幕”，以后点图标就能打开。",
+      installed ? null : opt(isHarmony ? "放到桌面" : "装成应用", installEvent ? "有自己的图标和窗口。" + (isDroid ? "装好后，其他 App 的分享菜单里会多出“中转站”。" : "") : isApple ? "在 Safari 里点分享按钮，选“添加到主屏幕”。装好后要再连接一次。" : isHarmony ? "点浏览器右下角的四个点，选“添加至桌面”，以后点图标就能打开。" : "在浏览器菜单里找“安装应用”或“添加到主屏幕”，以后点图标就能打开。",
         installEvent ? h("button", { class: "btn", type: "button", text: "安装", onclick: async () => { const e = installEvent; installEvent = null; await closeLayer(); e.prompt(); } }) : null),
-      group("空间"),
+      isHarmony || isDroid ? opt("从别的 App 分享过来", isHarmony ? "装一个小应用到“卓易通”，之后在别的 App 里点分享，选它就直接传到这里。" : "装一个小应用，之后在别的 App 里点分享，选它就直接传到这里。",
+      h("button", { class: "btn", type: "button", text: "怎么装", onclick: showShareApp })) : null,
+    group("空间"),
       opt("自动清理", "对所有设备生效，置顶的不会清。", days),
       opt("已用空间", "现在 " + v.items.length + " 个，" + fmtSize(total) + "。删掉的还留着约 " + fmtSize(shared.garbage || 0) + "，会定期自动清掉，也可以现在就清。",
         h("button", { class: "btn", type: "button", text: "清掉", disabled: !(shared.garbage > 0), onclick: async (e) => {
@@ -2009,13 +2135,28 @@
   }
 
   // ================================================================ connecting another device by QR code
-  const packCfg = (c) => btoa(String.fromCharCode(...new TextEncoder().encode([c.owner, c.repo, c.branch, c.token].join("\n")))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const packCfg = (c, dev) => btoa(String.fromCharCode(...new TextEncoder().encode([c.owner, c.repo, c.branch, c.token].concat(dev || []).join("\n")))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   function unpackCfg(s) {
     try {
       const raw = atob(s.replace(/-/g, "+").replace(/_/g, "/"));
       const [owner, repo, branch, token] = new TextDecoder().decode(Uint8Array.from(raw, (c) => c.charCodeAt(0))).split("\n");
       return owner && repo && token && /^[\w.-]+$/.test(owner) && /^[\w.-]+$/.test(repo) ? { owner, repo, branch: branch || "main", token } : null;
     } catch (e) { return null; }
+  }
+  function showShareApp() {
+    const copy = h("button", { class: "btn", type: "button", text: "复制连接码", onclick: async () => {
+      try { await putText(location.origin + location.pathname + "#k=" + packCfg(client.cfg, device)); toast("已复制。它等于钥匙，粘进小应用以后再随便复制点别的，把它盖掉。", { ms: 6000 }); }
+      catch (e) { toast("浏览器没让写剪贴板，再点一次试试。", { err: true }); }
+    } });
+    const li = (t, p, el) => h("li", {}, h("b", { text: t }), h("p", { text: p }), el || null);
+    openSheet(() => [
+      pageHead("从别的 App 分享过来"),
+      h("ol", { class: "steps" },
+        li("下载安装包", "不到 100 KB。浏览器要是问用什么打开，选保存。", h("a", { class: "btn", href: "app/relay-share.apk", download: "relay-share.apk", text: "下载 relay-share.apk" })),
+        li("安装", isHarmony ? "打开“文件管理”，在下载里找到 relay-share.apk，点它，用“卓易通”打开并安装。点了没反应，就给它改个名字再点。" : "点下载好的 relay-share.apk 安装。系统会提示来源未知，这是你自己的应用，允许就行。"),
+        li("连接", "点下面的按钮复制连接码，打开刚装的“传到中转站”，点“粘贴连接码”。", copy)),
+      h("p", { class: "vnote", text: "以后在图库、文件管理或别的 App 里点分享，选“传到中转站”，传完它会自己关掉。它只会把东西发到你自己的 GitHub 仓库。" })
+    ], null, { page: true });
   }
   async function showQr() {
     try { await loadScript("lib/qrcode.js"); } catch (e) { toast(say(e), { err: true }); return; }

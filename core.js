@@ -167,7 +167,7 @@
     return n;
   }
   function cleanDevice(name) {
-    return String(name || "").replace(/[\/\\~\u0000-\u001f\u007f]/g, "").replace(/^[.\s]+|[.\s]+$/g, "").slice(0, 12);
+    return String(name || "").replace(/[\/\\~\u0000-\u001f\u007f]/g, "").replace(/^[.\s]+|[.\s]+$/g, "").slice(0, 24).trim();
   }
   let lastStamp = 0;
   function newId() {                        // time first, so ids sort in the order things were added
