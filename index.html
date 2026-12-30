@@ -123,6 +123,11 @@
         </div>
       </div>
       <ul class="coming" id="coming" aria-live="polite" hidden></ul>
+      <!-- HarmonyOS, while choosing: the chosen pictures, one drag each -->
+      <div class="pile" id="pile" hidden>
+        <div class="ptext"><b id="pileTitle"></b><p id="pileHint" aria-live="polite"></p><button class="link" id="pileBack" type="button" hidden>退回上一张</button></div>
+        <div class="pcard" id="pileCard"></div>
+      </div>
       <input type="file" id="fileImg" accept="image/*,video/*" multiple hidden>
       <input type="file" id="fileAny" multiple hidden>
     </div>

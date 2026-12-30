@@ -2,7 +2,7 @@
 (function () {
   "use strict";
   const R = window.Relay, { db, cache } = R;
-  const VERSION = "2.2.2";
+  const VERSION = "2.3.0";
   const UNDO = 5000;
   const TEXT_PEEK = 64 * 1024, NOTE_MAX = 200 * 1024;
   const MAX_PIXELS = 16e6;
@@ -968,7 +968,7 @@
     if (selecting === on) return;
     if (!on) { closeTo(selLayer); return; }
     selecting = true;
-    selLayer = openLayer(() => { selecting = false; selected.clear(); $("selbar").hidden = true; draw(); });
+    selLayer = openLayer(() => { selecting = false; selected.clear(); $("selbar").hidden = true; clearPile(); draw(); });
     $("selbar").hidden = false;
     draw();
   }
@@ -981,6 +981,7 @@
     setText($("selAll"), on.length && on.every((id) => selected.has(id)) ? "全不选" : "全选");
     $("selCopy").disabled = !list.some(canCopy);
     for (const b of ["selDown", "selPin", "selDel"]) $(b).disabled = !list.length;
+    drawPile(list);
     const off = list.length && list.every((it) => it.pinned);
     $("selPin").querySelector(".lbl").textContent = off ? "取消置顶" : "置顶";
   }
@@ -1282,11 +1283,12 @@
     if (isApple && canShareFiles) { shareItems(list, btn); return; }     // iPhone: the share sheet is how things reach Photos
     if (btn) btn.disabled = true;
     try {
+      if (list.length > 1 && canBatch && batchOff !== VERSION && await saveBatch(list)) return;
       const total = list.reduce((a, it) => a + it.size, 0);
       const media = list.every((it) => it.kind === "image" || it.kind === "video");
       if (list.length === 1 || (!finePointer && media && list.length <= 30) || total > 600e6) {
         for (const it of list) { const f = await fileOf(it); download(f, winSafe(f.name)); if (list.length > 1) await sleep(400); }
-        if (list.length > 1) toast("已下载 " + list.length + " 个。");
+        if (list.length > 1) toast("已下载 " + list.length + " 个。" + (isHarmony && !finePointer ? "到“文件管理”的下载里全选，就能一起拖进系统的中转站。" : ""), { ms: isHarmony ? 7000 : 2600 });
         else if (btn) flash(btn, true, "down");
         return;
       }
@@ -1298,6 +1300,56 @@
     } catch (e) {
       toast("下载失败，" + say(e) + "。", { err: true });
     } finally { if (btn) btn.disabled = false; }
+  }
+  // HarmonyOS: a batch goes into a new folder of its own. In "文件管理" that is one tap on "全选", and the lot can be
+  // dragged into the system's tray together, PDFs included.
+  const canBatch = isHarmony && !finePointer && !!window.showDirectoryPicker;
+  let batchDir = null, batchOff = "";
+  async function saveBatch(list) {           // true: dealt with. false: download them the ordinary way
+    let dir = batchDir;
+    if (dir) {
+      try { if ((await dir.queryPermission({ mode: "readwrite" })) !== "granted" && (await dir.requestPermission({ mode: "readwrite" })) !== "granted") dir = null; } catch (e) { dir = null; }
+    }
+    if (!dir) {
+      toast("选一个文件夹放这 " + list.length + " 个，比如“下载”。以后就不用再选了。", { stay: true });
+      const t = Date.now();
+      try { dir = await window.showDirectoryPicker({ id: "relay", mode: "readwrite", startIn: "downloads" }); }
+      catch (e) {
+        if (e.name === "AbortError" && Date.now() - t > 1200) { hideToast(); return true; }      // closed by hand
+        return noBatch(e);
+      }
+    }
+    const name = "中转站 " + nowTag(), used = new Set();
+    let sub = null, n = 0;
+    try { sub = await dir.getDirectoryHandle(name, { create: true }); }
+    catch (e) {
+      if (e.name === "NotFoundError" && batchDir) { batchDir = null; db.del("kv", "batch").catch(() => {}); toast("上次选的文件夹不在了，再点一次下载，重新选一个。", { err: true }); return true; }
+      return noBatch(e);
+    }
+    try {
+      for (const it of list) {
+        toast("正在存第 " + (++n) + " 个，共 " + list.length + " 个…", { stay: true });
+        const f = await fileOf(it), fh = await sub.getFileHandle(unique(winSafe(f.name), used), { create: true }), w = await fh.createWritable();
+        await w.write(f);
+        await w.close();
+        if ((await fh.getFile()).size !== f.size) throw new DOMException("short", "DataError");
+      }
+    } catch (e) {
+      await dir.removeEntry(name, { recursive: true }).catch(() => {});
+      if (e.code && typeof e.code === "string") throw e;                 // GitHub or the network, not the folder
+      return noBatch(e);
+    }
+    batchDir = dir;
+    db.put("kv", dir, "batch").catch(() => {});
+    toast(list.length + " 个已存进“" + dir.name + "”里的“" + name + "”。打开“文件管理”，全选后一起拖进系统的中转站。", { ms: 12000 });
+    return true;
+  }
+  function noBatch(e) {                      // this browser cannot after all: do not ask for a folder every time
+    batchOff = VERSION;
+    batchDir = null;
+    db.put("kv", VERSION, "batchOff").catch(() => {});
+    toast("这个浏览器存不进文件夹（" + (e.name || "未知") + "），改成普通下载。", { ms: 3000 });
+    return false;
   }
   async function zipOf(files) {
     await loadScript("lib/jszip.js");
@@ -1505,6 +1557,95 @@
     e.dataTransfer.setData("text/plain", t);
     e.dataTransfer.effectAllowed = "copy";
     outgoing();
+  }
+
+  // ---- several pictures, one flick each. HarmonyOS accepts a single file per drag from a page, whatever the page
+  // offers, so the chosen ones lie on a pile: drag the top one away and the next is already under the finger.
+  const canPile = isHarmony && !finePointer;
+  const pile = { sent: [], imgs: new Map(), top: null, flying: null, home: false };
+  function clearPile() { pile.sent = []; pile.flying = null; for (const id of [...pile.imgs.keys()]) dropPic(id); drawPile([]); }
+  function dropPic(id) {
+    const p = pile.imgs.get(id);
+    pile.imgs.delete(id);
+    if (p && p.img) { if (p.img.src.startsWith("blob:")) URL.revokeObjectURL(p.img.src); p.img.remove(); p.img.removeAttribute("src"); }
+  }
+  function pilePic(it) {                     // the original, loaded and with something to show under the finger
+    let p = pile.imgs.get(it.id);
+    if (p) return p;
+    p = { img: null, bad: false };
+    pile.imgs.set(it.id, p);
+    (async () => {
+      const img = h("img", { class: "grab", alt: "" });
+      const url = await original(it);
+      await new Promise((ok, no) => { img.onload = ok; img.onerror = no; img.src = url; });
+      img._ghost = ghostOf(smallOf(rows.get(it.id)) || img);
+      await img._ghost.decode().catch(() => {});
+      if (pile.imgs.get(it.id) !== p) { if (url.startsWith("blob:")) URL.revokeObjectURL(url); return; }
+      p.img = img;
+    })().catch(() => { p.bad = true; }).then(() => { if (selecting) drawPile(chosen()); });
+    return p;
+  }
+  function drawPile(list) {
+    if (!canPile) return;
+    const box = $("pile"), any = selecting && view().items.filter(canLift).length > 1;
+    box.hidden = !any;
+    if (!any) return;
+    const pics = list.filter(canLift), rest = list.length - pics.length, left = pics.filter((it) => !pile.sent.includes(it.id));
+    const it = pics.length > 1 ? left[0] : null, next = it ? left.slice(0, 3) : [];
+    for (const id of [...pile.imgs.keys()]) if (id !== pile.flying && !next.some((x) => x.id === id)) dropPic(id);
+    const p = it && pilePic(it);
+    if (p && (p.img || p.bad)) next.slice(1).forEach(pilePic);           // one after the other, the top one first
+    pile.top = it ? it.id : null;
+    const done = pics.length > 1 && !left.length;
+    setText($("pileTitle"), done ? pics.length + " 张都拖过去了" : it ? "第 " + (pics.length - left.length + 1) + " 张，共 " + pics.length + " 张" : "一次拖好几张");
+    setText($("pileHint"), done ? "点“完成”退出。"
+      : !it ? "在下面选两张以上的图片，就能在这里连着拖。"
+      : p.bad ? "这张没取到，检查网络再点一下它。"
+      : !p.img ? (heavy(it) ? "这张超过 10MB，正在压一份能拖的…" : "正在取原图…")
+      : "按住右边这张拖进系统的中转站，松手就换下一张。" + (rest ? "另外 " + rest + " 个不是能拖的图片，请点下载。" : ""));
+    $("pileBack").hidden = !pile.sent.some((id) => pics.some((x) => x.id === id));
+    const card = $("pileCard"), was = card._id;
+    card.classList.toggle("wait", !!it && !p.img);
+    card.classList.toggle("done", done);
+    card.classList.toggle("two", left.length > 1);
+    card.classList.toggle("more", left.length > 2);
+    card.hidden = !it && !done;
+    if (it && p.img && was !== it.id) { card.replaceChildren(h("img", { class: "face", alt: "", src: p.img._ghost.src }), p.img); card._id = it.id; }
+    else if (!it || !p.img) { card.replaceChildren(done ? icon("check") : h("span", { class: "dots", text: it ? "…" : "" })); card._id = null; }
+  }
+  if (canPile) {
+    const card = $("pileCard"), place = () => (wideMQ.matches ? document.body : $("coming").parentNode).append($("pile"));
+    place();                                                              // wide: at the top right of the screen, next to the system's tray
+    wideMQ.addEventListener("change", place);
+    card.addEventListener("contextmenu", (e) => e.preventDefault());      // the browser's own picture menu; the drag still starts
+    card.addEventListener("click", () => { const p = pile.imgs.get(pile.top); if (p && p.bad) { pile.imgs.delete(pile.top); drawPile(chosen()); } });
+    card.addEventListener("dragstart", (e) => {
+      const p = pile.imgs.get(pile.top);
+      if (!p || !p.img || e.target !== p.img) { e.preventDefault(); return; }
+      pile.flying = pile.top;
+      pile.home = false;
+      asFile(e, p.img);
+      clearTimeout(pileT);
+      pileT = setTimeout(landed, 5000);                                   // in case the end of it is never reported
+    });
+    let pileT = 0;
+    const landed = () => {
+      const id = pile.flying;
+      clearTimeout(pileT);
+      if (!id) return;
+      pile.flying = null;
+      if (pile.home) toast("还在网页里，没拖出去，还是这张。");          // let go over this very page
+      else if (!pile.sent.includes(id)) pile.sent.push(id);
+      if (selecting) drawPile(chosen());
+    };
+    window.addEventListener("drop", () => { pile.home = true; }, true);
+    window.addEventListener("dragend", landed);
+    window.addEventListener("pointerdown", landed, true);
+    $("pileBack").addEventListener("click", () => {
+      const on = new Set(chosen().map((it) => it.id)), k = pile.sent.findLastIndex((id) => on.has(id));
+      if (k >= 0) pile.sent.splice(k, 1);
+      drawPile(chosen());
+    });
   }
 
   // ================================================================ PDF
@@ -2353,6 +2494,7 @@
     if (!client) { showSetup(); return; }
     device = (await db.get("kv", "device").catch(() => "")) || guessDevice();
     ops = (await db.get("kv", "ops").catch(() => null)) || [];
+    if (canBatch) { batchDir = (await db.get("kv", "batch").catch(() => null)) || null; batchOff = (await db.get("kv", "batchOff").catch(() => "")) || ""; }
     folder = canFolder ? (await db.get("kv", "folder").catch(() => null)) || null : null;
     client.onstate = onState;
     up = new R.Uploader(client, {

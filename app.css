@@ -178,6 +178,21 @@ h1 { margin: 0; font-size: 21px; font-weight: 600; letter-spacing: .05em; line-h
 .coming .track { background: var(--line); }
 .send.wide { width: 100%; height: 48px; margin: 0; font-size: 16px; }
 
+/* ---- several pictures, dragged away one after another */
+.pile { display: grid; grid-template-columns: minmax(0, 1fr) 104px; align-items: center; gap: 16px; min-height: 128px; margin-top: 6px; padding: 12px 18px 12px 14px; border-radius: 12px; background: var(--fresh); -webkit-user-select: none; user-select: none; }
+.pile b { font-size: 16px; }
+.pile p { margin: 2px 0 0; font-size: 13.5px; line-height: 1.55; color: var(--ink2); }
+.pile .link { min-height: 40px; padding: 0; font-size: 14px; }
+.pcard { position: relative; width: 104px; height: 104px; display: grid; place-items: center; border-radius: 12px; background: var(--field); color: var(--ink2); }
+.pcard::before, .pcard::after { content: ""; position: absolute; inset: 0; z-index: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--field); opacity: 0; }
+.pcard.two::before { opacity: 1; transform: rotate(4deg); }
+.pcard.more::after { opacity: 1; transform: rotate(-4deg); }
+.pcard .face { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; object-fit: cover; border-radius: 12px; pointer-events: none; }
+.pcard .grab { position: absolute; inset: 0; z-index: 2; width: 100%; height: 100%; opacity: 0; object-fit: cover; -webkit-user-drag: auto; }
+body.selecting .pcard .grab { pointer-events: auto; }
+.pcard .dots, .pcard > svg { position: relative; z-index: 1; font-size: 22px; }
+.pcard > svg { width: 30px; height: 30px; }
+
 /* ---- below the tray */
 main { padding: 0 max(14px, env(safe-area-inset-right, 0px)) calc(env(safe-area-inset-bottom, 0px) + 96px) max(14px, env(safe-area-inset-left, 0px)); }
 .banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; padding: 8px 14px; border-radius: 10px; background: var(--fresh); font-size: 14px; line-height: 1.5; }
@@ -400,6 +415,7 @@ body.selecting .toast, body.viewing .toast { bottom: calc(env(safe-area-inset-bo
   .app { position: fixed; inset: 0 auto 0 0; width: var(--col); overflow-y: auto; overscroll-behavior: contain; border-right: 1px solid var(--line); }
   .pane { position: fixed; inset: 0 0 0 var(--col); display: grid; place-items: center; background: var(--field); color: var(--ink3); text-align: center; line-height: 2; font-size: 15px; }
   .viewer.side { left: var(--col); z-index: 25; }
+  .pile { position: fixed; top: calc(env(safe-area-inset-top, 0px) + 76px); right: 24px; z-index: 40; width: 380px; margin: 0; border: 1px solid var(--line); box-shadow: 0 10px 30px rgba(0, 0, 0, .12); }
   .selbar { right: auto; width: var(--col); }
   main { padding-bottom: 96px; }
   .title { flex-direction: column; gap: 1px; }
