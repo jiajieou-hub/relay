@@ -40,6 +40,7 @@
   <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
   <symbol id="i-left" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
   <symbol id="i-right" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14L4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></symbol>
   <symbol id="i-again" viewBox="0 0 24 24"><path d="M19 12a7 7 0 1 1-2-5M19 4v4h-4"/></symbol>
   <symbol id="i-full" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/></symbol>
   <symbol id="i-small" viewBox="0 0 24 24"><path d="M20 10h-6V4M14 10l6-6M4 14h6v6M10 14l-6 6"/></symbol>
@@ -100,6 +101,7 @@
         </div>
         <button class="btn quiet" id="selAll" type="button" hidden>全选</button>
         <div class="topact" id="topact">
+          <button class="btn quiet" id="clearBtn" type="button" aria-label="一键清空" title="一键清空" disabled><svg class="i"><use href="#i-trash"/></svg><span class="lbl">清空</span></button>
           <button class="btn quiet" id="findBtn" type="button" aria-label="搜索" title="搜索（按 /）"><svg class="i"><use href="#i-find"/></svg><span class="lbl">搜索</span></button>
           <button class="btn quiet" id="selectBtn" type="button" aria-label="选择" title="选择"><svg class="i"><use href="#i-pick"/></svg><span class="lbl">选择</span></button>
           <button class="btn quiet" id="setBtn" type="button" aria-label="设置" title="设置"><svg class="i"><use href="#i-set"/></svg><span class="lbl">设置</span></button>

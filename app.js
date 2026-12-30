@@ -2,7 +2,7 @@
 (function () {
   "use strict";
   const R = window.Relay, { db, cache } = R;
-  const VERSION = "2.3.0";
+  const VERSION = "2.4.0";
   const UNDO = 5000;
   const TEXT_PEEK = 64 * 1024, NOTE_MAX = 200 * 1024;
   const MAX_PIXELS = 16e6;
@@ -278,13 +278,16 @@
   }
   async function flush() {
     if (flushing || !client || !client.state) return;
-    const due = ops.filter((o) => !o.due || o.due <= Date.now() + 20);
+    let due = ops.filter((o) => !o.due || o.due <= Date.now() + 20);
+    const sweep = due.findIndex((o) => o.clear);         // alone in its commit: the one before it is exactly what an undo brings back
+    if (sweep >= 0) due = sweep ? due.slice(0, sweep) : due.slice(0, 1);
     if (!due.length) {
       const next = Math.min(...ops.map((o) => o.due || 0));
       if (ops.length) flushSoon(next - Date.now());
       return;
     }
     flushing = true;
+    let saved = null;
     try {
       await client.commit("relay: edit", async (v, st) => {
         const ch = new Map();
@@ -302,6 +305,7 @@
               s.garbage = (s.garbage || 0) + it.size;
               client.recent.delete(id);
               v.byId.delete(id);
+              s.cleared = o.clear ? { tree: st.tree, at: Date.now() } : null;
             }
           } else if (o.k === "pin") {
             for (const id of o.ids) {
@@ -326,12 +330,15 @@
             Object.assign(s, o.patch);
           }
         }
+        if (!s.cleared) delete s.cleared;
+        saved = s;
         if (JSON.stringify(s) !== before) ch.set(R.SETTINGS, { path: R.SETTINGS, content: JSON.stringify(s) });
         return [...ch.values()].filter((c) => !c.remove || have.has(c.path));
       });
       ops = ops.filter((o) => !due.includes(o));
       saveOps();
       setOnline(true);
+      if (saved) shared = saved;
       readShared();
     } catch (e) {
       if (e.code === "network" || e.code === "server" || e.code === "limit" || e.code === "conflict") {
@@ -363,6 +370,51 @@
       }
     });
   }
+  // ---- everything at once, no questions; the same button then brings it all back until something new arrives.
+  // relay.json remembers the tree from before, so the undo works on every device and does not run out.
+  let clearing = false, clearAt = 0;
+  const canUnclear = () => ops.some((o) => o.clear) || !!shared.cleared;
+  function drawClear() {
+    const b = $("clearBtn"), v = view(), any = v.items.length > 0 || !!(up && up.items.length), undo = clearing || (!any && canUnclear());
+    b.disabled = clearing || (undo ? false : !v.items.length);
+    if (b._undo !== undo) {
+      b._undo = undo;
+      b.classList.toggle("undo", undo);
+      b.title = undo ? "撤回刚才的清空" : "一键清空";
+      b.setAttribute("aria-label", b.title);
+      b.querySelector("use").setAttribute("href", undo ? "#i-undo" : "#i-trash");
+      setText(b.querySelector(".lbl"), undo ? "撤回" : "清空");
+    }
+    if (undo && loaded) setText($("empty"), clearing ? "正在放回来…" : "已经清空了。\n点上面的“撤回”，能全部放回来。");
+  }
+  function clearAll() {
+    const list = view().items, left = up ? up.items.length : 0;
+    if (!list.length) return;
+    for (const o of ops) delete o.due;                   // what was just deleted one by one is not part of this
+    pushOp({ k: "del", clear: true, ids: list.map((it) => it.id) });
+    toast("已清空 " + list.length + " 个。" + (left ? "正在传的 " + left + " 个还会传完。" : ""), left ? { label: "撤回", ms: 8000, go: unclear } : {});
+  }
+  async function unclear() {
+    if (clearing) return;
+    clearing = true;
+    drawClear();
+    try {
+      while (flushing) await sleep(80);
+      const o = ops.find((x) => x.clear);
+      if (o) { ops = ops.filter((x) => x !== o); saveOps(); toast("已撤回。"); return; }     // never left this device
+      const n = await client.unclear();
+      await readShared();
+      toast(n ? "已撤回，" + n + " 个都放回来了。" : "没有可以撤回的。");
+    } catch (e) {
+      if (e.code === "gone") { shared.cleared = null; pushOp({ k: "set", patch: { cleared: null } }); toast("撤不回来了，那批东西已经从 GitHub 上清掉了。", { err: true }); }
+      else toast("没撤回来，" + say(e) + "。再点一次试试。", { err: true });
+    } finally { clearing = false; clearAt = Date.now(); draw(); }
+  }
+  $("clearBtn").addEventListener("click", () => {
+    if (Date.now() - clearAt < 600) return;              // a double tap must not undo what it just did
+    clearAt = Date.now();
+    if ($("clearBtn")._undo) unclear(); else clearAll();
+  });
   function pinItems(list, on) {
     pushOp({ k: "pin", ids: list.map((it) => it.id), on });
     toast(on ? "已置顶，自动清理时也会留着。" : "已取消置顶。");
@@ -416,6 +468,7 @@
   }
   async function readShared() {
     try { shared = await client.settings(); } catch (e) { /* next time */ }
+    drawClear();
   }
   // old things go away by themselves (if asked to), and the leftovers in git's history now and then
   let tidyAt = 0;
@@ -432,6 +485,7 @@
       }
     }
     const g = shared.garbage || 0;
+    if (shared.cleared && !view().items.length) return;  // "撤回" is still on offer and lives in the history
     if (g > 200 * 1048576 || (g > 0 && Date.now() - (shared.squashed || 0) > 7 * 86400000)) {
       await sleep(2000 + Math.random() * 8000);
       if (ops.length || up.items.length) return;
@@ -739,6 +793,7 @@
     }
     $("findBtn").disabled = !all.length;
     $("selectBtn").disabled = !v.items.length;
+    drawClear();
     document.body.classList.toggle("selecting", selecting);
     drawSel();
     drawHead();

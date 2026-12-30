@@ -604,6 +604,7 @@
         const s = await this.settings(st);
         s.garbage = 0;
         s.squashed = Date.now();
+        delete s.cleared;                    // what it points to goes with the history
         s.from = st.commit;
         return { base: st.tree, tree: [{ path: SETTINGS, mode: "100644", type: "blob", content: JSON.stringify(s) }] };
       });
@@ -614,9 +615,27 @@
         const s = await this.settings(st);
         s.garbage = 0;
         s.squashed = Date.now();
+        delete s.cleared;
         return { tree: [{ path: SETTINGS, mode: "100644", type: "blob", content: JSON.stringify(s) }]
           .concat(st.entries.filter((e) => KEEP.test(e.path)).map((e) => ({ path: e.path, mode: "100644", type: "blob", sha: e.sha }))) };
       });
+    }
+    // put back everything the last "clear" took away; how many that was
+    async unclear() {
+      let n = 0;
+      await this.commit("relay: restore", async (v, st) => {
+        const s = await this.settings(st), have = new Set(st.entries.map((e) => e.path));
+        n = 0;
+        if (!s.cleared) return [];
+        const was = await this.loadTree(s.cleared.tree).catch((e) => { throw e.code === "missing" ? fail("gone") : e; });
+        const back = was.filter((e) => /^(notes|files|big|thumbs|pins)\//.test(e.path) && !have.has(e.path));
+        const items = parse(back).items;
+        n = items.length;
+        s.garbage = Math.max(0, (s.garbage || 0) - items.reduce((a, it) => a + it.size, 0));
+        delete s.cleared;
+        return back.concat({ path: SETTINGS, content: JSON.stringify(s) });
+      });
+      return n;
     }
     // a clean-up on another device can swallow an upload that landed in the same instant: put it back
     async repair() {
